@@ -558,28 +558,42 @@ int http_resp_error(int fd, int status, const char *reason, const cfg_t *cfg,
 {
   http_resp_t r;
   const char *text = reason ? reason : http_resp_status_text(status);
-  char body[256];
+  char *body;
+  size_t n;
   int rc;
 
   if (!text)
     text = "Error";
 
+  /*
+   * Heap-allocated, matching the ownership contract on
+   * http_resp_set_body(): the buffer must survive until the write and be
+   * freed by whoever owns resp.body. A stack buffer here would be a
+   * bad-free the moment a caller took ownership.
+   */
+  n = strlen(text) + 2;
+  body = malloc(n);
+  if (!body)
+    return -1;
+  snprintf(body, n, "%s\n", text);
+
   http_resp_init(&r, status, head_only, keep_alive);
   if (http_resp_set_content_type(&r, "text/plain; charset=utf-8") != 0 ||
-      http_resp_set_content_length(&r, (long long)strlen(text)) != 0) {
+      http_resp_set_content_length(&r, (long long)strlen(body)) != 0) {
+    free(body);
     http_resp_free(&r);
     return -1;
   }
-  snprintf(body, sizeof(body), "%s\n", text);
   http_resp_set_body(&r, body, strlen(body));
 
   if (http_resp_finalize(&r, cfg) != 0) {
+    free((void *)r.body);
     http_resp_free(&r);
     return -1;
   }
-  /* The body is a stack buffer that must outlive the write; http_resp_write
-   * copies it out before returning, so this is safe. */
   rc = http_resp_write(&r, fd, 0);
+  free((void *)r.body);
+  r.body = NULL;
   http_resp_free(&r);
   return rc;
 }

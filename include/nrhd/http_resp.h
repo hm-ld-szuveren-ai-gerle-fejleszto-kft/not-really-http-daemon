@@ -61,7 +61,16 @@ int http_resp_set_retry_after(http_resp_t *r, long seconds);
 int http_resp_set_allow(http_resp_t *r, const char *methods);
 int http_resp_set_content_disposition(http_resp_t *r, const char *value);
 
-/* Attach a body. Exactly one of these should be used. */
+/*
+ * Attach a buffer body. Exactly one of these two should be used.
+ *
+ * OWNERSHIP: http_resp_set_body() does NOT copy. The connection driver
+ * calls free() on resp.body once the response has been written, so `data`
+ * MUST be heap memory obtained from malloc(). Passing a string literal, a
+ * static array, or the address of a local is a bad-free that aborts the
+ * worker. Use http_resp_set_body_fd() for descriptor-backed bodies; those
+ * are closed by http_resp_write() and resp.body stays NULL.
+ */
 void http_resp_set_body(http_resp_t *r, const char *data, size_t len);
 void http_resp_set_body_fd(http_resp_t *r, int fd, long long off, long long end);
 

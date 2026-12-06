@@ -32,15 +32,25 @@ int endpoints_is_robots(const char *path)
 
 int endpoints_healthz(http_resp_t *resp, int head_only, int keep_alive)
 {
-  static const char body[] = "ok\n";
+  /*
+   * Heap-allocated: http_resp_set_body() does not copy and the connection
+   * driver frees resp.body after writing. A static array here is a bad-free.
+   */
+  static const char text[] = "ok\n";
+  char *body;
 
   if (!resp)
     return -1;
 
+  body = malloc(sizeof(text));
+  if (!body)
+    return -1;
+  memcpy(body, text, sizeof(text));
+
   http_resp_init(resp, 200, head_only, keep_alive);
   http_resp_set_content_type(resp, "text/plain; charset=utf-8");
-  http_resp_set_body(resp, body, sizeof(body) - 1);
-  http_resp_set_content_length(resp, (long long)(sizeof(body) - 1));
+  http_resp_set_body(resp, body, sizeof(text) - 1);
+  http_resp_set_content_length(resp, (long long)(sizeof(text) - 1));
   return 0;
 }
 
@@ -72,7 +82,15 @@ int endpoints_robots(int root_fd, const cfg_t *cfg, const http_req_t *req,
     http_resp_init(resp, 404, req->method[0] == 'H' ? 1 : 0,
                   http_req_wants_keepalive(req));
     http_resp_set_content_type(resp, "text/plain; charset=utf-8");
-    http_resp_set_body(resp, "404 Not Found\n", 13);
+    {
+      /* Heap, for the same reason as endpoints_healthz above. */
+      static const char text[] = "404 Not Found\n";
+      char *b404 = malloc(sizeof(text));
+      if (b404) {
+        memcpy(b404, text, sizeof(text));
+        http_resp_set_body(resp, b404, sizeof(text) - 1);
+      }
+    }
     http_resp_set_content_length(resp, 13);
     return 0;
   }

@@ -12,7 +12,7 @@
 set -u
 
 BIN="${NRHD_BIN:-./build/nrhd}"
-PORT="${NRHD_TEST_PORT:-18080}"
+PORT="${NRHD_TEST_PORT:-20099}"
 ROOT="$(pwd)/build/_fixture"
 URL="http://127.0.0.1:${PORT}"
 
@@ -59,9 +59,12 @@ dd if=/dev/zero of="$ROOT/big.bin" bs=1024 count=64 2>/dev/null
 CONF="$ROOT/nrhd.conf"
 cat > "$CONF" <<EOF
 root = $ROOT
-threads = 2
+; Each worker owns its connection for the keep-alive lifetime (plan Step 5),
+; so the pool must be large enough for the suite's sequential requests and
+; the idle timeout short enough that a worker is not held for long.
+threads = 32
 listener.test = { bind = 127.0.0.1, port = $PORT }
-limits = { read_timeout = 5s, keepalive_timeout = 5s }
+limits = { read_timeout = 5s, keepalive_timeout = 1s }
 log = { level = error, access = stdout, format = combined, error = stdout }
 EOF
 
