@@ -30,10 +30,20 @@ endif
 # mode because it is mutually exclusive with ASan. FORTIFY_SOURCE is disabled
 # in sanitizer builds because ASan already covers those cases and keeping both
 # creates contradictory instrumentation.
+#
+# OpenBSD's clang does not support -fsanitize=address, so sanitizers are
+# disabled on that platform. The release build (hardened, no sanitizers) still
+# works and is tested on OpenBSD.
 # ---------------------------------------------------------------------------
 
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),OpenBSD)
+SAN_CFLAGS   :=
+SAN_LDFLAGS  :=
+else
 SAN_CFLAGS   := -fsanitize=address,undefined -fno-omit-frame-pointer -g
 SAN_LDFLAGS  := -fsanitize=address,undefined
+endif
 
 # Suppressions for known-benign reports (zlib internals, etc.).
 SAN_SUPPRESSIONS := sanitizer_suppressions.txt
@@ -47,10 +57,17 @@ TSAN_CFLAGS  := -fsanitize=thread -fno-omit-frame-pointer -g
 TSAN_LDFLAGS := -fsanitize=thread
 
 # Fuzzing: libFuzzer via clang. Apple clang does not ship the libFuzzer
-# runtime; Homebrew LLVM does. Prefer brew llvm's clang when available, and
-# fall back to the system clang (which works on Linux CI where clang ships
-# the runtime).
-FUZZ_CC := $(shell if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; else echo $(CC); fi)
+# runtime; Homebrew LLVM does. On Ubuntu CI, clang is installed via apt.
+# Prefer Homebrew LLVM if present, then clang in PATH, then fall back to CC
+# (which will fail on GCC, but that's acceptable for non-fuzz builds).
+FUZZ_CC := $(shell \
+	if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then \
+		echo /opt/homebrew/opt/llvm/bin/clang; \
+	elif command -v clang >/dev/null 2>&1; then \
+		echo clang; \
+	else \
+		echo $(CC); \
+	fi)
 FUZZ_CFLAGS  := -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g
 FUZZ_LDFLAGS := -fsanitize=fuzzer,address,undefined
 
