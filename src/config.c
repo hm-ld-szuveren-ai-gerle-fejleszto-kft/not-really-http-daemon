@@ -1520,10 +1520,25 @@ static void cfg_init_defaults(cfg_t *c)
    * promises cover the server's actual needs (logging, pidfiles, subprocess
    * spawning, threading) without granting more. unveil exposes the document
    * root read-only.
+   *
+   * These must match the schema's documented defaults exactly. In particular
+   * the promise list must not be empty: pledge("") requests no promises at
+   * all, which kills the process on its first syscall. An empty list would
+   * therefore be a way to shoot oneself in the foot by omission.
    */
   c->sandbox.enabled = 1;
-  c->sandbox.pledge_promises = NULL;
+  c->sandbox.pledge_promises = calloc(7, sizeof(char *));
   c->sandbox.npromises = 0;
+  if (c->sandbox.pledge_promises) {
+    static const char *const dflt_promises[] = {
+      "stdio", "rpath", "wpath", "cpath", "inet", "proc", "exec"
+    };
+    size_t pi;
+
+    for (pi = 0; pi < sizeof(dflt_promises) / sizeof(dflt_promises[0]); pi++)
+      c->sandbox.pledge_promises[c->sandbox.npromises++] =
+        xstrdup(dflt_promises[pi]);
+  }
   c->sandbox.unveil_paths = NULL;
   c->sandbox.nunveil = 0;
 

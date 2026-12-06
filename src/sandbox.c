@@ -83,6 +83,16 @@ int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
     size_t i;
     int n;
 
+    /*
+     * pledge("") requests no promises at all and kills the process on its
+     * first syscall. An empty list is never a valid request, so refuse it
+     * rather than hand an empty string to the kernel.
+     */
+    if (cfg->sandbox.npromises == 0) {
+      log_error("sandbox enabled but no pledge promises configured");
+      return -1;
+    }
+
     for (i = 0; i < cfg->sandbox.npromises; i++) {
       n = snprintf(promises + strlen(promises),
                    sizeof(promises) - strlen(promises),
