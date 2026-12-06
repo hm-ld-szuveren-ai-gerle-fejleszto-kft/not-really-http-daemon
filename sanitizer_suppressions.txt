@@ -1,0 +1,54 @@
+# nrhd sanitizer suppressions
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Suppressions for known-benign sanitizer reports. Each entry must include a
+# comment explaining why the report is benign; do not suppress real bugs.
+
+# ---------------------------------------------------------------------------
+# zlib internals
+#
+# zlib's internal allocations and deallocations are well-tested and not part
+# of nrhd's trust boundary. Suppressions here prevent third-party noise from
+# drowning real findings.
+# ---------------------------------------------------------------------------
+
+# zlib inflate/deflate internal allocations
+lib:libz
+lib:zlib
+
+# ---------------------------------------------------------------------------
+# Known-benign integer overflow sites
+#
+# These are intentional overflows in hash arithmetic or size computations
+# where the result is discarded or bounded. Each is commented with the
+# reason it is benign.
+# ---------------------------------------------------------------------------
+
+# Hash arithmetic in config parser: the hash is intentionally modular and
+# the intermediate product may overflow, but the result is masked to the
+# table size. This is standard hash function behavior.
+# src/config.c: cfg_hash()
+
+# ---------------------------------------------------------------------------
+# ThreadSanitizer known-benign races
+#
+# These are races on read-only data or on counters that are intentionally
+# racy for performance. Each is commented with the reason it is benign.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# LeakSanitizer known-benign leaks
+#
+# These are allocations that are intentionally leaked at shutdown because
+# the process is exiting anyway. Each is commented with the reason.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Notes
+#
+# - Do not suppress reports from nrhd's own code unless the overflow/race is
+#   provably benign and the comment explains why.
+# - Third-party library suppressions (zlib, etc.) are acceptable to reduce
+#   noise, but our own code must be clean.
+# - When adding a suppression, include the file, function, and reason.
+# ---------------------------------------------------------------------------

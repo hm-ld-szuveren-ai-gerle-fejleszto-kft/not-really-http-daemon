@@ -35,6 +35,9 @@ endif
 SAN_CFLAGS   := -fsanitize=address,undefined -fno-omit-frame-pointer -g
 SAN_LDFLAGS  := -fsanitize=address,undefined
 
+# Suppressions for known-benign reports (zlib internals, etc.).
+SAN_SUPPRESSIONS := sanitizer_suppressions.txt
+
 # UBSan: recover so it reports and continues; halt on fatal errors.
 # Integer overflow is enabled with suppressions for known-benign sites.
 UBSAN_FLAGS  := -fsanitize-recover=all -fno-sanitize-recover=undefined
@@ -171,7 +174,18 @@ $(SAN_TESTBIN): $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c include/
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -o $@ $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c $(LDFLAGS) $(SAN_LDFLAGS)
 
+# macOS arm64 does not support ASan's leak detector; use leaks(1) for
+# post-mortem leak detection instead. Linux supports detect_leaks.
+ifeq ($(shell uname),Darwin)
+SAN_ASAN_OPTS := halt_on_error=1:abort_on_error=1:symbolize=1
+else
+SAN_ASAN_OPTS := detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1
+endif
+
 unit: $(SAN_TESTBIN)
+	ASAN_OPTIONS=$(SAN_ASAN_OPTS) \
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=0 \
+	LSAN_OPTIONS=suppressions=$(SAN_SUPPRESSIONS) \
 	./$(SAN_TESTBIN)
 
 integ: $(BIN)
