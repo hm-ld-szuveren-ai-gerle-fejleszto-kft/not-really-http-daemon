@@ -349,35 +349,40 @@ int sec_open_root(const char *root)
  */
 static char *canon_path_of(int fd)
 {
-/*
- * fcntl(F_GETPATH) exists on macOS and the BSDs but NOT on Linux, so the
- * guard must exclude it there; Linux resolves the path through
- * /proc/self/fd instead. Including __linux__ here made the Linux CI job fail
- * to compile.
- */
-#if defined(__APPLE__) || defined(__OpenBSD__) || defined(__FreeBSD__) || \
-    defined(__NetBSD__)
+  char linkpath[PATH_MAX];
+  char buf[PATH_MAX];
+  ssize_t n;
+
+  /*
+   * fcntl(F_GETPATH) is a macOS/FreeBSD/NetBSD extension. It does NOT exist
+   * on Linux, and OpenBSD does not provide it either — OpenBSD exposes the
+   * same information through readlink("/dev/fd/N"), as do the /proc-based
+   * systems. Guarding on a hand-maintained platform list broke both the
+   * Linux and the OpenBSD CI jobs, so the capability is selected by
+   * feature-test macro instead, with a readlink fallback for everything
+   * else.
+   */
+#if defined(F_GETPATH)
   {
-    char buf[PATH_MAX];
     if (fcntl(fd, F_GETPATH, buf) == 0) {
       buf[PATH_MAX - 1] = '\0';
       return xstrdup(buf);
     }
   }
 #endif
+
+  /* Resolve the descriptor through the filesystem's own link. */
 #if defined(__linux__)
-  {
-    char proc[64];
-    char buf[PATH_MAX];
-    ssize_t n;
-    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
-    n = readlink(proc, buf, sizeof(buf) - 1);
-    if (n > 0) {
-      buf[n] = '\0';
-      return xstrdup(buf);
-    }
-  }
+  snprintf(linkpath, sizeof(linkpath), "/proc/self/fd/%d", fd);
+#else
+  snprintf(linkpath, sizeof(linkpath), "/dev/fd/%d", fd);
 #endif
+
+  n = readlink(linkpath, buf, sizeof(buf) - 1);
+  if (n > 0) {
+    buf[n] = '\0';
+    return xstrdup(buf);
+  }
   return NULL;
 }
 

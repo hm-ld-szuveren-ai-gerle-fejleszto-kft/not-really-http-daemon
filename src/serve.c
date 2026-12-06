@@ -15,6 +15,15 @@
  */
 #define _POSIX_C_SOURCE 200809L
 
+/*
+ * glibc declares timegm(3) only under _DEFAULT_SOURCE (or _GNU_SOURCE), not
+ * in the strict C99/POSIX namespace. It must be enabled before the first
+ * include for the feature macros to take effect.
+ */
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE 1
+#endif
+
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -35,6 +44,9 @@
     defined(__NetBSD__)
 #include <time.h>
 extern time_t timegm(struct tm *tm);
+#elif defined(__linux__)
+/* Declared by <time.h> once _DEFAULT_SOURCE is set above. */
+#include <time.h>
 #endif
 
 #include <nrhd/compress.h>
