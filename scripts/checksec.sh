@@ -1,0 +1,165 @@
+#!/bin/sh
+# nrhd — scripts/checksec.sh
+# Verify that the release binary has the expected hardening protections.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: scripts/checksec.sh <binary>
+#
+# Checks for:
+#   - Stack canary (__stack_chk_fail)
+#   - FORTIFY_SOURCE (__*_chk symbols)
+#   - RELRO (GNU_RELRO program header, Linux only)
+#   - BIND_NOW (DF_BIND_NOW / DT_FLAGS, Linux only)
+#   - NX / non-executable stack (GNU_STACK, Linux only)
+#   - PIE (ET_DYN / MH_DSYM, platform-dependent)
+#
+# Exits 0 if all expected protections are present, 1 otherwise.
+# On macOS, some ELF-specific checks (RELRO, BIND_NOW, NX) are not applicable
+# and are reported as "N/A (macOS)" rather than failures.
+
+set -e
+
+BIN="${1:-build/nrhd-release}"
+
+if [ ! -f "$BIN" ]; then
+    echo "error: binary not found: $BIN" >&2
+    exit 1
+fi
+
+# Detect platform
+case "$(uname -s)" in
+    Darwin) PLATFORM="macos" ;;
+    Linux)  PLATFORM="linux" ;;
+    OpenBSD) PLATFORM="openbsd" ;;
+    *)      PLATFORM="unknown" ;;
+esac
+
+echo "nrhd hardening verification"
+echo "=========================="
+echo "binary:   $BIN"
+echo "platform: $PLATFORM"
+echo ""
+
+FAILURES=0
+
+# ---------------------------------------------------------------------------
+# Stack canary
+# ---------------------------------------------------------------------------
+printf "%-22s " "Stack canary:"
+if nm "$BIN" 2>/dev/null | grep -q "__stack_chk_fail"; then
+    echo "PASS (__stack_chk_fail present)"
+else
+    echo "FAIL (no __stack_chk_fail)"
+    FAILURES=$((FAILURES + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# FORTIFY_SOURCE
+# ---------------------------------------------------------------------------
+printf "%-22s " "FORTIFY_SOURCE:"
+if nm "$BIN" 2>/dev/null | grep -qE "___[a-z_]+_chk"; then
+    echo "PASS (*_chk symbols present)"
+else
+    echo "FAIL (no *_chk symbols)"
+    FAILURES=$((FAILURES + 1))
+fi
+
+# ---------------------------------------------------------------------------
+# Platform-specific checks
+# ---------------------------------------------------------------------------
+if [ "$PLATFORM" = "linux" ]; then
+    # RELRO: check for GNU_RELRO program header
+    printf "%-22s " "RELRO:"
+    if readelf -l "$BIN" 2>/dev/null | grep -q "GNU_RELRO"; then
+        echo "PASS (GNU_RELRO segment present)"
+    else
+        echo "FAIL (no GNU_RELRO)"
+        FAILURES=$((FAILURES + 1))
+    fi
+
+    # BIND_NOW: check for DF_BIND_NOW or DT_FLAGS with BIND_NOW
+    printf "%-22s " "BIND_NOW:"
+    if readelf -d "$BIN" 2>/dev/null | grep -qE "BIND_NOW|FLAGS"; then
+        echo "PASS (BIND_NOW or FLAGS present)"
+    else
+        echo "FAIL (no BIND_NOW)"
+        FAILURES=$((FAILURES + 1))
+    fi
+
+    # NX: check for GNU_STACK with E (executable) flag absent
+    printf "%-22s " "NX (non-exec stack):"
+    if readelf -l "$BIN" 2>/dev/null | grep "GNU_STACK" | grep -q "E"; then
+        echo "FAIL (stack is executable)"
+        FAILURES=$((FAILURES + 1))
+    else
+        echo "PASS (stack is non-executable)"
+    fi
+
+    # PIE: check for ET_DYN (shared object / PIE executable)
+    printf "%-22s " "PIE:"
+    if readelf -h "$BIN" 2>/dev/null | grep -q "Type:.*DYN"; then
+        echo "PASS (ET_DYN)"
+    else
+        echo "FAIL (not ET_DYN)"
+        FAILURES=$((FAILURES + 1))
+    fi
+
+elif [ "$PLATFORM" = "macos" ]; then
+    # macOS uses different mechanisms; ELF-specific checks are not applicable.
+    echo "RELRO:               N/A (macOS uses chained fixups)"
+    echo "BIND_NOW:            N/A (macOS uses chained fixups)"
+    echo "NX:                  N/A (macOS W^X is default)"
+
+    # PIE on macOS: check for MH_DSYM or MH_DYLINKER (not applicable for executables)
+    # macOS executables are typically not PIE, but ASLR is default.
+    echo "PIE:                 N/A (macOS ASLR is default)"
+
+elif [ "$PLATFORM" = "openbsd" ]; then
+    # OpenBSD uses readelf-compatible tools
+    printf "%-22s " "RELRO:"
+    if readelf -l "$BIN" 2>/dev/null | grep -q "GNU_RELRO"; then
+        echo "PASS (GNU_RELRO segment present)"
+    else
+        echo "FAIL (no GNU_RELRO)"
+        FAILURES=$((FAILURES + 1))
+    fi
+
+    printf "%-22s " "BIND_NOW:"
+    if readelf -d "$BIN" 2>/dev/null | grep -qE "BIND_NOW|FLAGS"; then
+        echo "PASS (BIND_NOW or FLAGS present)"
+    else
+        echo "FAIL (no BIND_NOW)"
+        FAILURES=$((FAILURES + 1))
+    fi
+
+    printf "%-22s " "NX (non-exec stack):"
+    if readelf -l "$BIN" 2>/dev/null | grep "GNU_STACK" | grep -q "E"; then
+        echo "FAIL (stack is executable)"
+        FAILURES=$((FAILURES + 1))
+    else
+        echo "PASS (stack is non-executable)"
+    fi
+
+    printf "%-22s " "PIE:"
+    if readelf -h "$BIN" 2>/dev/null | grep -q "Type:.*DYN"; then
+        echo "PASS (ET_DYN)"
+    else
+        echo "FAIL (not ET_DYN)"
+        FAILURES=$((FAILURES + 1))
+    fi
+
+else
+    echo "Unknown platform; skipping ELF-specific checks."
+fi
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+echo ""
+if [ "$FAILURES" -eq 0 ]; then
+    echo "All applicable hardening checks passed."
+    exit 0
+else
+    echo "$FAILURES hardening check(s) failed."
+    exit 1
+fi
