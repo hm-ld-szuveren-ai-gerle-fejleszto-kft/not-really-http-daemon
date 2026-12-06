@@ -55,7 +55,16 @@ CANARY_SYMS=$(nm "$BIN" 2>/dev/null | grep -oE "__?stack_chk_fail|__?stack_prot[
 if [ -n "$CANARY_SYMS" ]; then
     echo "PASS ($CANARY_SYMS)"
 else
+    # Nothing matched. Report what the symbol table actually contains that
+    # relates to the canary, so a naming difference is visible instead of
+    # looking like a missing protection. Toolchains differ here: ELF/glibc
+    # uses __stack_chk_fail, and some BSD toolchains export the guard under a
+    # different name or keep it undefined in a way `nm` renders differently.
+    RELATED=$(nm "$BIN" 2>/dev/null | grep -iE "stack|prot|chk" | head -5 | tr '\n' ' ')
     echo "FAIL (no stack canary symbol found)"
+    if [ -n "$RELATED" ]; then
+        echo "                       (related symbols present: $RELATED)"
+    fi
     FAILURES=$((FAILURES + 1))
 fi
 
