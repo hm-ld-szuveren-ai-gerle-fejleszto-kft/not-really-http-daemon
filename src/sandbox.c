@@ -10,7 +10,6 @@
  * irreversible and called once at startup; SIGHUP reload does not re-pledge.
  */
 #define _POSIX_C_SOURCE 200809L
-#define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 
 #include <errno.h>
@@ -25,11 +24,25 @@
 #include <sys/resource.h>
 #include <unistd.h>
 /*
- * OpenBSD's unveil() and pledge() are declared in unistd.h, but only when
- * _DEFAULT_SOURCE (or _GNU_SOURCE) is defined. With strict C99 and just
- * _POSIX_C_SOURCE, they are not declared, causing implicit-declaration
- * errors. _DEFAULT_SOURCE is defined above to enable them.
+ * OpenBSD gates the pledge(2)/unveil(2) prototypes in <unistd.h> behind
+ * __BSD_VISIBLE. That macro is derived from the feature-test macros, so a
+ * translation unit built with strict -std=c99 and only _POSIX_C_SOURCE has
+ * __BSD_VISIBLE == 0 and the declarations are hidden — even though the
+ * system header does contain them. _DEFAULT_SOURCE is a glibc-ism that
+ * OpenBSD does not honour, so it cannot be relied on here.
+ *
+ * Rather than depend on how __BSD_VISIBLE resolves across OpenBSD releases
+ * (and against -Werror, where a missing prototype is fatal), declare the
+ * prototypes explicitly using the exact signatures from the man pages
+ * (pledge(2), unveil(2)). If the system header already declared them, the
+ * duplicate is identical and therefore legal in C; if it did not, this
+ * supplies the declaration. Either way the build is correct.
+ *
+ *   pledge(2):   int pledge(const char *promises, const char *execpromises);
+ *   unveil(2):   int unveil(const char *path, const char *permissions);
  */
+int pledge(const char *promises, const char *execpromises);
+int unveil(const char *path, const char *permissions);
 #else
 /* Stubs for non-OpenBSD platforms. Marked used to silence -Wunused-function
  * under -Werror; they are never called on these platforms. */
