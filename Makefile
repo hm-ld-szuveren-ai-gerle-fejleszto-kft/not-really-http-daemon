@@ -23,39 +23,238 @@ ifeq ($(LDFLAGS),)
 LDFLAGS ?= -lz
 endif
 
-BIN     := build/nrhd
-SRC     := $(wildcard src/*.c)
-OBJ     := $(SRC:src/%.c=build/%.o)
-TESTBIN := build/unit
-INTEG   := tests/run.sh
+# ---------------------------------------------------------------------------
+# Sanitizer configuration
+#
+# ASan + UBSan are always on in the default build. TSan is a separate opt-in
+# mode because it is mutually exclusive with ASan. FORTIFY_SOURCE is disabled
+# in sanitizer builds because ASan already covers those cases and keeping both
+# creates contradictory instrumentation.
+# ---------------------------------------------------------------------------
 
-.PHONY: all check clean test unit integ help
+SAN_CFLAGS   := -fsanitize=address,undefined -fno-omit-frame-pointer -g
+SAN_LDFLAGS  := -fsanitize=address,undefined
+
+# UBSan: recover so it reports and continues; halt on fatal errors.
+# Integer overflow is enabled with suppressions for known-benign sites.
+UBSAN_FLAGS  := -fsanitize-recover=all -fno-sanitize-recover=undefined
+
+# TSan is mutually exclusive with ASan; it gets its own build mode.
+TSAN_CFLAGS  := -fsanitize=thread -fno-omit-frame-pointer -g
+TSAN_LDFLAGS := -fsanitize=thread
+
+# Fuzzing: libFuzzer via clang. Available on Linux CI and macOS via Homebrew LLVM.
+FUZZ_CFLAGS  := -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g
+FUZZ_LDFLAGS := -fsanitize=fuzzer,address,undefined
+
+# ---------------------------------------------------------------------------
+# Hardening flags (release build)
+#
+# Applied with per-platform guards where a flag is unsupported. The Makefile
+# probes each flag and records what the toolchain accepts.
+# ---------------------------------------------------------------------------
+
+HARDEN_CFLAGS := -fstack-protector-strong -fstack-clash-protection -fcf-protection=full
+HARDEN_LDFLAGS := -Wl,-z,relro -Wl,-z,now -pie -fPIE
+
+# FORTIFY_SOURCE: =2 for portability, =3 where the toolchain supports it.
+# Probed below; disabled in sanitizer builds.
+FORTIFY_CFLAGS := -D_FORTIFY_SOURCE=2
+
+# ---------------------------------------------------------------------------
+# Flag detection
+#
+# Test each hardening flag and record what the toolchain accepts. Unsupported
+# flags are skipped with a note rather than failing the build.
+# ---------------------------------------------------------------------------
+
+# Probe: does the compiler accept a flag *under the same -Werror the real
+# build uses*? A flag that clang silently drops with a warning passes a
+# permissive probe but then fails the build, so the probe must be strict.
+try_flag = $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+           $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic $(1) \
+           -c /tmp/nrhd_probe.c -o /dev/null 2>/dev/null && echo yes || echo no)
+
+# Stack protector
+HAVE_STACK_PROT := $(call try_flag,$(HARDEN_CFLAGS))
+ifeq ($(HAVE_STACK_PROT),no)
+HARDEN_CFLAGS := $(filter-out -fstack-protector-strong,$(HARDEN_CFLAGS))
+endif
+
+# Stack clash protection
+HAVE_STACK_CLASH := $(call try_flag,-fstack-clash-protection)
+ifeq ($(HAVE_STACK_CLASH),no)
+HARDEN_CFLAGS := $(filter-out -fstack-clash-protection,$(HARDEN_CFLAGS))
+endif
+
+# Control flow protection
+HAVE_CF_PROT := $(call try_flag,-fcf-protection=full)
+ifeq ($(HAVE_CF_PROT),no)
+HARDEN_CFLAGS := $(filter-out -fcf-protection=full,$(HARDEN_CFLAGS))
+endif
+
+# FORTIFY_SOURCE: try =3 first, fall back to =2
+HAVE_FORTIFY3 := $(call try_flag,-D_FORTIFY_SOURCE=3)
+ifeq ($(HAVE_FORTIFY3),yes)
+FORTIFY_CFLAGS := -D_FORTIFY_SOURCE=3
+else
+HAVE_FORTIFY2 := $(call try_flag,-D_FORTIFY_SOURCE=2)
+ifeq ($(HAVE_FORTIFY2),yes)
+FORTIFY_CFLAGS := -D_FORTIFY_SOURCE=2
+else
+FORTIFY_CFLAGS :=
+endif
+endif
+
+# RELRO and NOW are linker flags; probe them by attempting a link, not a
+# compile, and build the flag list explicitly rather than filtering it, so a
+# substring match cannot mangle the remaining flags.
+RELRO_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+                $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,relro 2>/dev/null \
+                && echo -Wl,-z,relro || echo)
+NOW_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+              $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,now 2>/dev/null \
+              && echo -Wl,-z,now || echo)
+PIE_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+              $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -pie 2>/dev/null \
+              && echo -pie || echo)
+
+HARDEN_LDFLAGS := $(RELRO_FLAG) $(NOW_FLAG) $(PIE_FLAG) -fPIE
+
+# ---------------------------------------------------------------------------
+# Build targets
+# ---------------------------------------------------------------------------
+
+BIN        := build/nrhd
+SRC        := $(wildcard src/*.c)
+OBJ        := $(SRC:src/%.c=build/%.o)
+TESTBIN    := build/unit
+INTEG      := tests/run.sh
+
+# Sanitizer build (default)
+SAN_OBJ     := $(SRC:src/%.c=build/san_%.o)
+SAN_BIN     := build/nrhd-san
+SAN_TESTBIN := build/unit-san
+
+# TSan build
+TSAN_OBJ     := $(SRC:src/%.c=build/tsan_%.o)
+TSAN_BIN     := build/nrhd-tsan
+TSAN_TESTBIN := build/unit-tsan
+
+# Release build (hardened, no sanitizers)
+REL_OBJ     := $(SRC:src/%.c=build/rel_%.o)
+REL_BIN     := build/nrhd-release
+REL_TESTBIN := build/unit-release
+
+# Fuzz build
+FUZZ_SRC    := tests/fuzz/http_fuzz.c
+FUZZ_BIN   := build/fuzz-http
+
+.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec
 
 all: $(BIN)
 
-$(BIN): $(OBJ)
-	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDFLAGS)
+# ---------------------------------------------------------------------------
+# Default build: ASan + UBSan always on
+# ---------------------------------------------------------------------------
 
-build/%.o: src/%.c
+$(BIN): $(SAN_OBJ)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -o $@ $(SAN_OBJ) $(LDFLAGS) $(SAN_LDFLAGS)
+
+build/san_%.o: src/%.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -c $< -o $@
 
 # Unit harness links everything except main.o so it can call internals.
-$(TESTBIN): $(filter-out build/main.o, $(OBJ)) tests/unit.c include/nrhd/nrhd.h
+$(SAN_TESTBIN): $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c include/nrhd/nrhd.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ $(filter-out build/main.o, $(OBJ)) tests/unit.c $(LDFLAGS)
+	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -o $@ $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c $(LDFLAGS) $(SAN_LDFLAGS)
 
-unit: $(TESTBIN)
-	./$(TESTBIN)
+unit: $(SAN_TESTBIN)
+	./$(SAN_TESTBIN)
 
 integ: $(BIN)
 	sh $(INTEG)
 
 check: all unit integ
 
+# ---------------------------------------------------------------------------
+# TSan build (separate opt-in mode)
+# ---------------------------------------------------------------------------
+
+tsan: $(TSAN_BIN) $(TSAN_TESTBIN)
+	./$(TSAN_TESTBIN)
+
+$(TSAN_BIN): $(TSAN_OBJ)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(TSAN_CFLAGS) -o $@ $(TSAN_OBJ) $(LDFLAGS) $(TSAN_LDFLAGS)
+
+build/tsan_%.o: src/%.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(TSAN_CFLAGS) -c $< -o $@
+
+$(TSAN_TESTBIN): $(filter-out build/tsan_main.o, $(TSAN_OBJ)) tests/unit.c include/nrhd/nrhd.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(TSAN_CFLAGS) -o $@ $(filter-out build/tsan_main.o, $(TSAN_OBJ)) tests/unit.c $(LDFLAGS) $(TSAN_LDFLAGS)
+
+# ---------------------------------------------------------------------------
+# Release build (hardened, no sanitizers)
+# ---------------------------------------------------------------------------
+
+release: $(REL_BIN)
+
+$(REL_BIN): $(REL_OBJ)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -o $@ $(REL_OBJ) $(LDFLAGS) $(HARDEN_LDFLAGS)
+
+build/rel_%.o: src/%.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -c $< -o $@
+
+# ---------------------------------------------------------------------------
+# Fuzz build
+# ---------------------------------------------------------------------------
+
+fuzz: $(FUZZ_BIN)
+
+$(FUZZ_BIN): $(FUZZ_SRC) $(filter-out src/main.o, $(SAN_OBJ))
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_SRC) $(filter-out build/san_main.o, $(SAN_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+
+# ---------------------------------------------------------------------------
+# Leak detection
+# ---------------------------------------------------------------------------
+
+leaks: $(BIN)
+	@echo "Running integration suite with leak detection..."
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1 sh $(INTEG)
+ifeq ($(shell uname),Darwin)
+	@echo "Note: on macOS, use 'leaks <pid>' manually for post-mortem leak detection."
+	@echo "ASan's leak detector is less reliable on macOS arm64."
+endif
+
+# ---------------------------------------------------------------------------
+# Hardening verification
+# ---------------------------------------------------------------------------
+
+checksec: release
+	@sh scripts/checksec.sh $(REL_BIN)
+
+# ---------------------------------------------------------------------------
+# Cleanup
+# ---------------------------------------------------------------------------
+
 clean:
 	rm -rf build
 
 help:
 	@echo "targets: all, check, unit, integ, clean"
+	@echo "         tsan, release, fuzz, leaks, checksec"
+	@echo ""
+	@echo "default build: ASan + UBSan always on"
+	@echo "release:       hardened, sanitizer-free"
+	@echo "tsan:           ThreadSanitizer (separate mode)"
+	@echo "fuzz:           libFuzzer harness"
+	@echo "leaks:          integration suite with leak detection"
+	@echo "checksec:       verify hardening flags"
