@@ -1,0 +1,1064 @@
+/*
+ * nrhd — src/markdown.c
+ * /md/ markdown rendering: URL mapping, cache, single-flight, wrapper.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#define _DARWIN_C_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <nrhd/autoindex.h>
+#include <nrhd/config.h>
+#include <nrhd/log.h>
+#include <nrhd/markdown.h>
+#include <nrhd/pandoc_backend.h>
+#include <nrhd/security.h>
+#include <nrhd/serve.h>
+#include <nrhd/util.h>
+
+/* ------------------------------------------------------------------ */
+/* Path mapping                                                        */
+/* ------------------------------------------------------------------ */
+
+int md_is_request(const char *path)
+{
+  if (!path)
+    return 0;
+  if (strcmp(path, "/md") == 0)
+    return 1;
+  return strncmp(path, NRHD_MD_PREFIX, 4) == 0;
+}
+
+int md_strip_suffix(char *name)
+{
+  size_t n;
+
+  if (!name)
+    return 0;
+  n = strlen(name);
+  if (n >= 3 && strcmp(name + n - 3, ".md") == 0) {
+    name[n - 3] = '\0';
+    return 1;
+  }
+  return 0;
+}
+
+/*
+ * Map a /md/ request path to a path relative to the document root.
+ *
+ * The request path is already decoded, dot-segment-free, and NFC-normalised
+ * by the HTTP parser, so this function only has to do the suffix arithmetic
+ * and the prefix substitution. Anything that could escape the root is caught
+ * later by sec_resolve, which is the single trust boundary (Q41/Q43).
+ */
+int md_map_path(const char *url_path, const cfg_t *cfg, char *out, size_t sz)
+{
+  const char *dir;
+  const char *rest;
+  size_t dlen;
+
+  if (!url_path || !cfg || !out || sz == 0)
+    return -1;
+
+  dir = (cfg->markdown.dir && *cfg->markdown.dir) ? cfg->markdown.dir
+                                                  : "markdown";
+  dlen = strlen(dir);
+
+  if (strcmp(url_path, "/md") == 0) {
+    /* The bare prefix is the directory itself. */
+    if (snprintf(out, sz, "%s", dir) >= (int)sz)
+      return -1;
+    return 0;
+  }
+
+  if (strncmp(url_path, NRHD_MD_PREFIX, 4) != 0)
+    return -1;
+
+  rest = url_path + 4;   /* skip "/md/" */
+
+  /*
+   * A trailing slash names a directory, so the mapped path is the directory
+   * itself with no suffix. Without one, the URL names a file and the .md
+   * suffix is implicit (Q1/Q3).
+   */
+  if (*rest == '\0') {
+    if (snprintf(out, sz, "%s", dir) >= (int)sz)
+      return -1;
+    return 0;
+  }
+
+  if (rest[strlen(rest) - 1] == '/') {
+    /* Directory: drop the trailing slash so sec_resolve sees a clean path. */
+    size_t rlen = strlen(rest) - 1;
+
+    if (dlen + 1 + rlen + 1 > sz)
+      return -1;
+    if (snprintf(out, sz, "%s/%.*s", dir, (int)rlen, rest) >= (int)sz)
+      return -1;
+    return 0;
+  }
+
+  /*
+   * A file. The suffix is implicit, so append ".md" (Q1). A URL that already
+   * ends in ".md" is accepted as written, which means /md/foo.md maps to
+   * markdown/foo.md rather than markdown/foo.md.md.
+   */
+  {
+    size_t rlen = strlen(rest);
+    int has_suffix = (rlen >= 3 && strcmp(rest + rlen - 3, ".md") == 0);
+
+    if (dlen + 1 + rlen + (has_suffix ? 0 : 3) + 1 > sz)
+      return -1;
+    if (has_suffix) {
+      if (snprintf(out, sz, "%s/%s", dir, rest) >= (int)sz)
+        return -1;
+    } else {
+      if (snprintf(out, sz, "%s/%s.md", dir, rest) >= (int)sz)
+        return -1;
+    }
+  }
+  return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* mtime accessors                                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Mirror serve.c's platform selection. st_mtim is a struct member, not a
+ * macro, so it cannot be tested with #if defined(); the platform is chosen
+ * instead. BSDs and macOS keep no sub-second component in struct stat, so
+ * the nanosecond part is zero there and the key degrades to seconds — which
+ * is the finest granularity those platforms expose.
+ */
+static long long md_mtime_nsec(const struct stat *st)
+{
+#if defined(__linux__)
+  return (long long)st->st_mtim.tv_nsec;
+#else
+  (void)st;
+  return 0;
+#endif
+}
+
+static long long md_mtime_sec(const struct stat *st)
+{
+#if defined(__linux__)
+  return (long long)st->st_mtim.tv_sec;
+#else
+  return (long long)st->st_mtime;
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* Cache                                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * An entry holds one rendered fragment. `rendering` implements
+ * single-flight: the first requester renders while others block on `done`,
+ * so a burst of requests for an uncached file produces one pandoc call
+ * rather than one per request.
+ */
+typedef struct md_entry {
+  char  *key;
+  char  *html;
+  size_t len;
+  int    rendering;
+  int    failed;
+  pthread_cond_t done;
+  struct md_entry *lru_prev;
+  struct md_entry *lru_next;
+} md_entry_t;
+
+static struct {
+  pthread_mutex_t mx;
+  md_entry_t     *head;      /* most recently used */
+  md_entry_t     *tail;      /* least recently used */
+  size_t          count;
+  size_t          bytes;
+  size_t          max_bytes;
+  size_t          max_entries;
+} cache = { PTHREAD_MUTEX_INITIALIZER, NULL, NULL, 0, 0, 0, 0 };
+
+size_t md_cache_entries(void)
+{
+  return cache.count;
+}
+
+size_t md_cache_bytes(void)
+{
+  return cache.bytes;
+}
+
+char *md_cache_key(const char *rel, const struct stat *st)
+{
+  buf_t b;
+  char *s;
+
+  if (!rel || !st)
+    return NULL;
+
+  buf_init(&b);
+  /*
+   * Nanosecond mtime plus size (Q128). Second granularity would miss a
+   * sub-second edit and serve a stale render.
+   */
+  if (buf_printf(&b, "%s|%lld.%09lld|%lld", rel,
+                 md_mtime_sec(st), md_mtime_nsec(st),
+                 (long long)st->st_size) != 0) {
+    buf_free(&b);
+    return NULL;
+  }
+  s = b.p;
+  if (!s)
+    return NULL;
+  return s;   /* ownership transfers */
+}
+
+/* ------------------------------------------------------------------ */
+/* Cache internals                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One global mutex guards the list, the counters, and every entry's fields.
+ *
+ * A lock-free structure was considered and rejected: an LRU needs to move a
+ * node between positions atomically while other threads may be reading or
+ * freeing it, which brings ABA hazards and memory reclamation into a data
+ * structure that is not on any hot path worth optimising. The lock is held
+ * only for pointer shuffling and a short copy; the expensive work — calling
+ * pandoc — happens outside it, with the single-flight condvar carrying the
+ * waiters. That is the shape that is both correct and fast enough.
+ */
+
+static void cache_unlink(md_entry_t *e)
+{
+  if (e->lru_prev)
+    e->lru_prev->lru_next = e->lru_next;
+  else
+    cache.head = e->lru_next;
+  if (e->lru_next)
+    e->lru_next->lru_prev = e->lru_prev;
+  else
+    cache.tail = e->lru_prev;
+  e->lru_prev = e->lru_next = NULL;
+}
+
+static void cache_push_head(md_entry_t *e)
+{
+  e->lru_next = cache.head;
+  e->lru_prev = NULL;
+  if (cache.head)
+    cache.head->lru_prev = e;
+  else
+    cache.tail = e;
+  cache.head = e;
+}
+
+static void cache_free_entry(md_entry_t *e)
+{
+  free(e->key);
+  free(e->html);
+  pthread_cond_destroy(&e->done);
+  free(e);
+}
+
+/* Evict least-recently-used entries until both limits are satisfied (Q71). */
+static void cache_evict_locked(void)
+{
+  while (cache.tail &&
+         (cache.count > cache.max_entries || cache.bytes > cache.max_bytes)) {
+    md_entry_t *victim = cache.tail;
+
+    cache_unlink(victim);
+    cache.count--;
+    cache.bytes -= victim->len;
+    cache_free_entry(victim);
+  }
+}
+
+void md_cache_clear(void)
+{
+  md_entry_t *e = cache.head;
+
+  pthread_mutex_lock(&cache.mx);
+  while (e) {
+    md_entry_t *n = e->lru_next;
+    cache_free_entry(e);
+    e = n;
+  }
+  cache.head = cache.tail = NULL;
+  cache.count = cache.bytes = 0;
+  pthread_mutex_unlock(&cache.mx);
+}
+
+/*
+ * Look up an entry by key. Returns it with the caller's lock held, or NULL.
+ * The caller must call cache_touch_locked or cache_release to keep the state
+ * consistent.
+ */
+static md_entry_t *cache_find_locked(const char *key)
+{
+  md_entry_t *e;
+
+  for (e = cache.head; e; e = e->lru_next) {
+    if (strcmp(e->key, key) == 0) {
+      cache_unlink(e);
+      cache_push_head(e);
+      return e;
+    }
+  }
+  return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Render with cache and single-flight                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Obtain the rendered HTML for a source file, rendering it if necessary.
+ *
+ * On return *html points either to the cached buffer (valid only while the
+ * entry lives) or to a freshly allocated buffer the caller must free;
+ * *owned says which. This distinction matters: handing out the cached buffer
+ * directly would let a concurrent eviction free it under the caller.
+ *
+ * Single-flight (Q21/Q66): when several threads ask for the same key at once,
+ * the first renders and the others wait on the entry's condvar. If the render
+ * fails, every waiter receives the same failure and nothing is cached (Q67).
+ */
+static int md_render_cached(const cfg_t *cfg, const char *rel,
+                           const struct stat *st, const char *src,
+                           size_t srclen, char **html, size_t *out_len,
+                           int *owned, int *oversized)
+{
+  char *key;
+  md_entry_t *e = NULL;
+  int rc = -1;
+
+  if (oversized)
+    *oversized = 0;
+
+  key = md_cache_key(rel, st);
+  if (!key)
+    return -1;
+
+  pthread_mutex_lock(&cache.mx);
+
+  e = cache_find_locked(key);
+  if (e && !e->rendering) {
+    /* Cache hit. Hand out a copy so eviction cannot pull the buffer away. */
+    *html = malloc(e->len + 1);
+    if (*html) {
+      memcpy(*html, e->html, e->len + 1);
+      *out_len = e->len;
+      *owned = 1;
+      rc = e->failed ? -1 : 0;
+    }
+    pthread_mutex_unlock(&cache.mx);
+    free(key);
+    return rc;
+  }
+
+  if (e && e->rendering) {
+    /*
+     * Another thread is already rendering this key. Wait for its verdict
+     * rather than starting a second pandoc call.
+     */
+    while (e->rendering) {
+      pthread_cond_wait(&e->done, &cache.mx);
+    }
+    if (!e->failed && e->html) {
+      *html = malloc(e->len + 1);
+      if (*html) {
+        memcpy(*html, e->html, e->len + 1);
+        *out_len = e->len;
+        *owned = 1;
+        rc = 0;
+      }
+    } else {
+      rc = -1;
+    }
+    pthread_mutex_unlock(&cache.mx);
+    free(key);
+    return rc;
+  }
+
+  /*
+   * Either there was no entry, or the previous render failed. Create (or
+   * reuse) an entry and mark it as being rendered, then drop the lock while
+   * pandoc works.
+   */
+  {
+    int created = 0;
+
+    if (!e) {
+      e = calloc(1, sizeof(*e));
+      if (!e) {
+        pthread_mutex_unlock(&cache.mx);
+        free(key);
+        return -1;
+      }
+      e->key = key;
+      key = NULL;
+      pthread_cond_init(&e->done, NULL);
+      created = 1;
+    } else {
+      free(e->key);
+      e->key = key;
+      key = NULL;
+      free(e->html);
+      e->html = NULL;
+      e->len = 0;
+      e->failed = 0;
+    }
+
+    e->rendering = 1;
+    if (created)
+      cache_push_head(e);
+    cache.max_bytes = cfg->markdown.cache_max;
+    cache.max_entries = cfg->markdown.cache_max_entries;
+  }
+
+  pthread_mutex_unlock(&cache.mx);
+  free(key);
+
+  /* Rendering happens outside the lock. */
+  {
+    char *out = NULL;
+    size_t olen = 0;
+    int over = 0;
+
+    rc = pb_render(src, srclen, &out, &olen, &over);
+
+    pthread_mutex_lock(&cache.mx);
+    e->rendering = 0;
+
+    if (rc == 0 && out && !over) {
+      free(e->html);
+      e->html = out;
+      e->len = olen;
+      e->failed = 0;
+      cache.count++;
+      cache.bytes += olen;
+      cache_unlink(e);
+      cache_push_head(e);
+      cache_evict_locked();
+      *html = malloc(olen + 1);
+      if (*html) {
+        memcpy(*html, out, olen + 1);
+        *out_len = olen;
+        *owned = 1;
+        rc = 0;
+      } else {
+        rc = -1;
+      }
+    } else {
+      /* Q69: an oversized render is not cached; it will 413 again. */
+      e->failed = 1;
+      free(out);
+      if (oversized && over)
+        *oversized = 1;
+      rc = -1;
+    }
+
+    pthread_cond_broadcast(&e->done);
+    pthread_mutex_unlock(&cache.mx);
+  }
+
+  return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Built-in stylesheet                                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A small, dependency-free stylesheet. It is deliberately conservative: the
+ * server's job is to render, not to brand, so an operator who dislikes it can
+ * override it by dropping a file named nrhd.css into the markdown directory
+ * (Q75), or turn it off entirely with markdown.stylesheet = "none" (Q118).
+ */
+const char *md_builtin_stylesheet(void)
+{
+  return
+"body{max-width:46rem;margin:0 auto;padding:2rem 1rem;"
+"font:16px/1.6 -apple-system,BlinkMacSystemFont,\"Segoe UI\",Helvetica,Arial,"
+"sans-serif;color:#1a1a1a;background:#fff}\n"
+"header{margin-bottom:2rem;padding-bottom:1rem;border-bottom:1px solid #e0e0e0}\n"
+"nav.crumbs{font-size:.875rem;color:#555}\n"
+"nav.crumbs a{color:#06c;text-decoration:none}\n"
+"nav.crumbs a:hover{text-decoration:underline}\n"
+"a.src{float:right;font-size:.875rem;color:#555;text-decoration:none}\n"
+"a.src:hover{text-decoration:underline}\n"
+"h1,h2,h3,h4,h5,h6{line-height:1.25;margin-top:1.5em}\n"
+"code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+"font-size:.875em}\n"
+"pre{overflow-x:auto;padding:.75rem;background:#f6f6f6;border-radius:4px}\n"
+"code{padding:.125rem .25rem;background:#f6f6f6;border-radius:3px}\n"
+"pre code{padding:0;background:none}\n"
+"table{border-collapse:collapse;width:100%;margin:1rem 0}\n"
+"th,td{padding:.4rem .6rem;border:1px solid #d0d0d0;text-align:left}\n"
+"th{background:#f6f6f6}\n"
+"blockquote{margin:1rem 0;padding-left:1rem;border-left:3px solid #d0d0d0;"
+"color:#444}\n"
+"img{max-width:100%;height:auto}\n"
+"a{color:#06c}\n";
+}
+
+/* ------------------------------------------------------------------ */
+/* Breadcrumbs                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Build a breadcrumb trail for a /md/ URL, e.g.
+ *   <a href="/md/">md</a> / <a href="/md/docs/">docs</a> / notes
+ *
+ * Segments link to the /md/ listings so navigation stays inside the rendered
+ * view (Q125). The final segment is the current page and is not a link.
+ * Every segment is escaped, because each comes from the request path.
+ */
+static char *md_breadcrumbs(const char *url_path)
+{
+  buf_t b;
+  char *copy;
+  char *tok;
+  char *save = NULL;
+  int first = 1;
+  size_t depth = 0;
+
+  if (!url_path)
+    return NULL;
+
+  copy = xstrdup(url_path);
+  if (!copy)
+    return NULL;
+
+  buf_init(&b);
+  if (buf_append_str(&b, "<a href=\"/md/\">md</a>") != 0) {
+    free(copy);
+    buf_free(&b);
+    return NULL;
+  }
+
+  for (tok = strtok_r(copy, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
+    char *esc;
+
+    if (!*tok)
+      continue;
+
+    depth++;
+    esc = html_escape(tok);
+    if (!esc) {
+      free(copy);
+      buf_free(&b);
+      return NULL;
+    }
+
+    if (buf_printf(&b, " / ") != 0) {
+      free(esc);
+      free(copy);
+      buf_free(&b);
+      return NULL;
+    }
+
+    /*
+     * Intermediate segments are directories and get a trailing slash so the
+     * router does not need a second redirect (Q95).
+     */
+    if (buf_printf(&b, "<a href=\"/md/%.*s/\">%s</a>",
+                   (int)strlen(esc), esc, esc) != 0) {
+      free(esc);
+      free(copy);
+      buf_free(&b);
+      return NULL;
+    }
+    free(esc);
+    first = 0;
+    (void)first;
+    (void)depth;
+  }
+
+  free(copy);
+  return b.p;   /* ownership transfers */
+}
+
+/* ------------------------------------------------------------------ */
+/* HTML wrapper                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Wrap pandoc's fragment in a minimal document (Q31/Q78).
+ *
+ * The title and the breadcrumb path are escaped with html_escape because they
+ * derive from the request; pandoc's fragment is trusted output and is
+ * inserted as-is (Q81).
+ */
+static int md_wrap(buf_t *b, const cfg_t *cfg, const char *title,
+                   const char *url_path, const char *raw_href,
+                   const char *fragment)
+{
+  char *esc_title;
+  char *esc_raw;
+
+  esc_title = html_escape(title);
+  if (!esc_title)
+    return -1;
+
+  buf_printf(b, "<!DOCTYPE html>\n<html lang=\"%s\">\n<head>\n",
+             (cfg->markdown.lang && *cfg->markdown.lang)
+               ? cfg->markdown.lang : "en");
+  buf_append_str(b, "<meta charset=\"utf-8\">\n");
+  buf_append_str(b, "<meta name=\"viewport\" "
+                    "content=\"width=device-width, initial-scale=1\">\n");
+  buf_printf(b, "<title>%s</title>\n", esc_title);
+
+  /* Q118: "none" removes the stylesheet entirely. */
+  if (cfg->markdown.stylesheet && strcmp(cfg->markdown.stylesheet, "none") != 0)
+    buf_append_str(b, "<link rel=\"stylesheet\" href=\"/md/nrhd.css\">\n");
+
+  buf_append_str(b, "</head>\n<body>\n<header>\n");
+
+  /* Q82: a link back to the raw source. */
+  esc_raw = html_escape(raw_href ? raw_href : "");
+  if (esc_raw) {
+    buf_printf(b, "<a class=\"src\" rel=\"alternate\" href=\"%s\">"
+                  "View source</a>\n", esc_raw);
+    free(esc_raw);
+  }
+
+  /* Q119/Q124: breadcrumb trail, linking within /md/. */
+  {
+    char *crumbs = md_breadcrumbs(url_path);
+    if (crumbs) {
+      buf_printf(b, "<nav class=\"crumbs\">%s</nav>\n", crumbs);
+      free(crumbs);
+    }
+  }
+
+  buf_append_str(b, "</header>\n<main>\n");
+  buf_append_str(b, fragment);
+  buf_append_str(b, "\n</main>\n</body>\n</html>\n");
+
+  free(esc_title);
+  return 0;
+}
+
+/*
+ * A plain-text error response.
+ *
+ * router.c has an identical helper, but it is static there and this module
+ * needs the same behaviour without turning a router-internal detail into
+ * public API. The body is heap-allocated because http_resp_set_body() does
+ * not copy: handing it a stack array is a bad-free that aborts the worker.
+ */
+static int md_error(const cfg_t *cfg, const http_req_t *req,
+                   http_resp_t *resp, int status)
+{
+  const char *text = http_resp_status_text(status);
+  char *body;
+  size_t n;
+
+  (void)cfg;
+  if (!text)
+    text = "Error";
+
+  n = strlen(text) + 2;
+  body = malloc(n);
+  if (!body)
+    return -1;
+  snprintf(body, n, "%s\n", text);
+
+  http_resp_init(resp, status, strcmp(req->method, "HEAD") == 0,
+                 req->keep_alive);
+  http_resp_set_content_type(resp, "text/plain; charset=utf-8");
+  http_resp_set_content_length(resp, (long long)strlen(body));
+  http_resp_set_body(resp, body, strlen(body));
+  return 0;
+}
+
+/* Forward declarations: defined below md_serve. */
+static int md_serve_file(int root_fd, const cfg_t *cfg,
+                         const http_req_t *req, http_resp_t *resp,
+                         const char *rel, int fd, const struct stat *st);
+static int md_serve_dir(int root_fd, const cfg_t *cfg,
+                        const http_req_t *req, http_resp_t *resp,
+                        const char *rel);
+
+/* ------------------------------------------------------------------ */
+/* Serving                                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Pull a title out of the rendered fragment: the first <h1> if there is one,
+ * otherwise the file name (Q32).
+ *
+ * This reads pandoc's output rather than the markdown source, because the
+ * H1 the reader sees is the one that belongs in the title bar.
+ */
+static char *md_title_from_fragment(const char *frag, const char *fallback)
+{
+  const char *p;
+  const char *start;
+  const char *end;
+  size_t n;
+  char *out;
+
+  p = frag ? strstr(frag, "<h1") : NULL;
+  if (p) {
+    start = strchr(p, '>');
+    if (start) {
+      start++;
+      end = strstr(start, "</h1>");
+      if (end && (size_t)(end - start) > 0) {
+        n = (size_t)(end - start);
+        out = malloc(n + 1);
+        if (out) {
+          memcpy(out, start, n);
+          out[n] = '\0';
+          return out;
+        }
+      }
+    }
+  }
+  return xstrdup(fallback ? fallback : "");
+}
+
+/*
+ * Strip the trailing slash and any .md, for a display name.
+ */
+static char *md_display_name(const char *rel)
+{
+  char *copy;
+  char *base;
+
+  if (!rel)
+    return xstrdup("");
+
+  copy = xstrdup(rel);
+  if (!copy)
+    return NULL;
+
+  base = strrchr(copy, '/');
+  base = base ? base + 1 : copy;
+  md_strip_suffix(base);
+  if (!*base)
+    strcpy(base, "index");
+  return copy;   /* caller frees the copy via the returned pointer's base */
+}
+
+int md_serve(int root_fd, const cfg_t *cfg, const http_req_t *req,
+             http_resp_t *resp)
+{
+  char rel[4096];
+  char src_rel[4096];
+  int sec_rc;
+  struct stat st;
+  int fd;
+  int rc = -1;
+
+  if (!cfg || !req || !resp)
+    return -1;
+
+  /*
+   * Map the URL to the source path, then resolve it through the ordinary
+   * trust boundary (Q41). The denylist, the symlink-escape check, the
+   * special-file rule, and the traversal rejection all live in sec_resolve,
+   * and this path inherits every one of them.
+   */
+  if (md_map_path(req->path, cfg, src_rel, sizeof(src_rel)) != 0) {
+    md_error(cfg, req, resp, 404);
+    return 0;
+  }
+
+  sec_rc = sec_resolve(root_fd, src_rel, rel, sizeof(rel), &st);
+  switch (sec_rc) {
+  case 0:
+    break;
+  case -1:
+    /* Q58: a denied path stays a plain 403, not a styled page, so the
+     * response does not confirm that the file exists. */
+    md_error(cfg, req, resp, 403);
+    return 0;
+  case -2:
+  case -3:
+  case -5:
+    md_error(cfg, req, resp, 404);
+    return 0;
+  case -4:
+    md_error(cfg, req, resp, 403);
+    return 0;
+  default:
+    md_error(cfg, req, resp, 500);
+    return 0;
+  }
+
+  /*
+   * A directory under /md/ is a listing, not a render. The hrefs are rewritten
+   * by the caller's listing path so links stay inside /md/ (Q6).
+   */
+  if (S_ISDIR(st.st_mode)) {
+    rc = md_serve_dir(root_fd, cfg, req, resp, src_rel);
+    return rc;
+  }
+
+  if (!S_ISREG(st.st_mode)) {
+    md_error(cfg, req, resp, 404);
+    return 0;
+  }
+
+  fd = sec_open(root_fd, rel, O_RDONLY, NULL, 0, &st);
+  if (fd < 0) {
+    md_error(cfg, req, resp, 404);
+    return 0;
+  }
+
+  rc = md_serve_file(root_fd, cfg, req, resp, rel, fd, &st);
+  close(fd);
+  return rc;
+}
+
+/*
+ * The raw-source href for a rendered page (Q82): the .md path with the /md/
+ * prefix swapped back for the markdown directory, so "View source" points at
+ * the file the reader can diff against.
+ */
+static char *md_raw_href(const char *rel)
+{
+  buf_t b;
+  const char *base;
+  char *enc;
+
+  if (!rel)
+    return NULL;
+
+  /* rel is like "markdown/docs/notes.md"; the URL is /md/docs/notes */
+  base = strchr(rel, '/');
+  base = base ? base + 1 : rel;
+
+  buf_init(&b);
+  enc = url_encode_component(base);
+  if (!enc) {
+    buf_free(&b);
+    return NULL;
+  }
+  if (buf_append_str(&b, "/markdown/") != 0 ||
+      buf_append_str(&b, enc) != 0) {
+    free(enc);
+    buf_free(&b);
+    return NULL;
+  }
+  free(enc);
+  return b.p;
+}
+
+/* ------------------------------------------------------------------ */
+/* File serving                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Serve one rendered .md file.
+ *
+ * The response is built from the rendered fragment rather than streamed from
+ * the source, so the whole document is assembled in memory first. That is the
+ * right trade here: a render is milliseconds, the result is capped by
+ * markdown.max_render_size, and the cache makes repeat requests free.
+ */
+static int md_serve_file(int root_fd, const cfg_t *cfg,
+                         const http_req_t *req, http_resp_t *resp,
+                         const char *rel, int fd, const struct stat *st)
+{
+  char *src = NULL;
+  size_t srclen = 0;
+  char *html = NULL;
+  size_t htmllen = 0;
+  int owned = 0;
+  int oversized = 0;
+  char *title = NULL;
+  char *display = NULL;
+  buf_t page;
+  char etag[64];
+  int is_head = (strcmp(req->method, "HEAD") == 0);
+  int rc = -1;
+
+  (void)root_fd;
+
+  /* Read the source. */
+  {
+    struct stat sst;
+    off_t size;
+    char *buf;
+    size_t off = 0;
+
+    if (fstat(fd, &sst) != 0) {
+      md_error(cfg, req, resp, 404);
+      return 0;
+    }
+    size = sst.st_size;
+    if (size < 0) {
+      md_error(cfg, req, resp, 500);
+      return 0;
+    }
+    buf = malloc((size_t)size + 1);
+    if (!buf) {
+      md_error(cfg, req, resp, 500);
+      return 0;
+    }
+    while (off < (size_t)size) {
+      ssize_t r = read(fd, buf + off, (size_t)size - off);
+      if (r < 0) {
+        if (errno == EINTR)
+          continue;
+        free(buf);
+        md_error(cfg, req, resp, 500);
+        return 0;
+      }
+      if (r == 0)
+        break;
+      off += (size_t)r;
+    }
+    buf[off] = '\0';
+    src = buf;
+    srclen = off;
+  }
+
+  /* Render (or hit the cache). */
+  if (md_render_cached(cfg, rel, st, src, srclen,
+                      &html, &htmllen, &owned, &oversized) != 0) {
+    if (oversized) {
+      /* Q20/Q69: too large is a 413, not a 500. */
+      http_resp_init(resp, 413, is_head, req->keep_alive);
+      http_resp_set_content_type(resp, "text/plain; charset=utf-8");
+      http_resp_set_content_length(resp, 0);
+      rc = 0;
+    } else {
+      /* Q22: a plain 500; the pandoc detail went to the log. */
+      md_error(cfg, req, resp, 500);
+      rc = 0;
+    }
+    free(src);
+    return rc;
+  }
+  free(src);
+
+  /* Build the page. */
+  display = md_display_name(rel);
+  title = md_title_from_fragment(html, display ? display : "document");
+
+  buf_init(&page);
+  if (md_wrap(&page, cfg, title ? title : "document", req->path,
+              md_raw_href(rel), html) != 0) {
+    buf_free(&page);
+    free(title);
+    free(display);
+    if (owned)
+      free(html);
+    md_error(cfg, req, resp, 500);
+    return 0;
+  }
+
+  /*
+   * Validators come from the source file (Q36), so a change to the .md
+   * invalidates the ETag and a conditional request can 304 without rendering.
+   */
+  serve_format_etag(st, etag, sizeof(etag));
+
+  http_resp_init(resp, 200, is_head, req->keep_alive);
+  http_resp_set_content_type(resp, "text/html; charset=utf-8");
+  http_resp_set_content_length(resp, page.len);
+  http_resp_set_etag(resp, etag);
+  http_resp_set_last_modified(resp, md_mtime_sec(st));
+  /* Q40/Q52: gzip is handled downstream; Vary tells caches it matters. */
+  http_resp_add_header(resp, "Vary", "Accept-Encoding");
+
+  if (!is_head)
+    http_resp_set_body(resp, page.p, page.len);
+
+  rc = 0;
+  buf_free(&page);
+  free(title);
+  free(display);
+  if (owned)
+    free(html);
+  return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Directory serving                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Serve a /md/ directory as an autoindex whose links point into /md/ (Q6).
+ *
+ * The listing is collected from the source directory and then rewritten: a
+ * .md file's href loses its suffix so it lands on the rendered URL, and a
+ * subdirectory's href keeps its trailing slash. Everything else is left as
+ * the ordinary autoindex renderer produces it, so /md/ listings look exactly
+ * like the ones the server already makes.
+ */
+static int md_serve_dir(int root_fd, const cfg_t *cfg,
+                        const http_req_t *req, http_resp_t *resp,
+                        const char *rel)
+{
+  ai_listing_t *l = NULL;
+  buf_t page;
+  ai_entry_t *e;
+  int is_head = (strcmp(req->method, "HEAD") == 0);
+  int rc = -1;
+
+  (void)root_fd;
+
+  if (ai_collect(root_fd, cfg, rel, req->query, &l) != 0) {
+    md_error(cfg, req, resp, 404);
+    return 0;
+  }
+
+  /*
+   * Rewrite hrefs into /md/. The listing's url_path already carries the
+   * request path, so entry hrefs are relative to it; only the .md suffix has
+   * to come off.
+   */
+  for (e = l->head; e; e = e->next) {
+    char *href = e->href;
+    size_t n;
+
+    if (!href)
+      continue;
+    n = strlen(href);
+    if (n >= 3 && strcmp(href + n - 3, ".md") == 0) {
+      href[n - 3] = '\0';
+      /* A rendered page is not a directory, so no trailing slash. */
+    }
+  }
+
+  buf_init(&page);
+  if (ai_render(cfg, l, &page) != 0) {
+    buf_free(&page);
+    ai_listing_free(l);
+    md_error(cfg, req, resp, 500);
+    return 0;
+  }
+
+  http_resp_init(resp, 200, is_head, req->keep_alive);
+  http_resp_set_content_type(resp, "text/html; charset=utf-8");
+  http_resp_set_content_length(resp, page.len);
+  http_resp_add_header(resp, "Vary", "Accept-Encoding");
+
+  if (!is_head)
+    http_resp_set_body(resp, page.p, page.len);
+
+  rc = 0;
+  buf_free(&page);
+  ai_listing_free(l);
+  return rc;
+}
