@@ -149,35 +149,87 @@ compress_mode_t compress_decide(const cfg_t *cfg, const char *path,
 /* One-shot gzip                                                     */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Emit a gzip container around a raw deflate stream: the 10-byte gzip header
+ * and the 8-byte trailer (CRC32 and the uncompressed size, both
+ * little-endian). Raw deflate alone produces a zlib stream, which is not
+ * what Content-Encoding: gzip means on the wire.
+ */
+static int gzip_append_header(buf_t *out)
+{
+  unsigned char h[10];
+
+  h[0] = 0x1f;   /* ID1 */
+  h[1] = 0x8b;   /* ID2 */
+  h[2] = 0x08;   /* CM = deflate */
+  h[3] = 0x00;   /* FLG: no extra field, no name, no comment */
+  h[4] = 0; h[5] = 0; h[6] = 0; h[7] = 0;   /* MTIME = 0 */
+  h[8] = 0x00;   /* XFL */
+  h[9] = 0xff;   /* OS = unknown */
+  return buf_append(out, h, sizeof(h));
+}
+
+static int gzip_append_trailer(buf_t *out, unsigned long crc, unsigned long len)
+{
+  unsigned char t[8];
+  size_t i;
+
+  for (i = 0; i < 4; i++)
+    t[i] = (unsigned char)((crc >> (8 * i)) & 0xFF);
+  for (i = 0; i < 4; i++)
+    t[4 + i] = (unsigned char)((len >> (8 * i)) & 0xFF);
+  return buf_append(out, t, sizeof(t));
+}
+
 int compress_gzip_buffer(const void *data, size_t len, buf_t *out)
 {
   z_stream zs;
   int ret;
   unsigned char outbuf[16384];
+  unsigned long crc;
 
   if (!out)
     return -1;
   buf_init(out);
 
-  memset(&zs, 0, sizeof(zs));
-  if (deflateInit(&zs, Z_DEFAULT_COMPRESSION) != Z_OK)
+  if (gzip_append_header(out) != 0) {
+    buf_free(out);
     return -1;
+  }
+
+  crc = crc32(0L, Z_NULL, 0);
+  if (len && data)
+    crc = crc32(crc, (const Bytef *)data, (uInt)len);
+
+  memset(&zs, 0, sizeof(zs));
+  /*
+   * A negative windowBits selects raw deflate (no zlib header/trailer), which
+   * is what a gzip container wraps. deflateInit() alone would emit a zlib
+   * stream, and the result would not be valid gzip.
+   */
+  if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8,
+                   Z_DEFAULT_STRATEGY) != Z_OK) {
+    buf_free(out);
+    return -1;
+  }
 
   zs.next_in = (Bytef *)data;
   zs.avail_in = (uInt)len;
 
   for (;;) {
+    size_t produced;
+
     zs.next_out = outbuf;
     zs.avail_out = sizeof(outbuf);
     ret = deflate(&zs, Z_FINISH);
-    if (zs.total_out < out->len + sizeof(outbuf)) {
-      /* nothing meaningful; keep looping */
-    }
-    if (buf_append(out, outbuf, sizeof(outbuf) - zs.avail_out) != 0) {
+
+    produced = sizeof(outbuf) - zs.avail_out;
+    if (produced && buf_append(out, outbuf, produced) != 0) {
       deflateEnd(&zs);
       buf_free(out);
       return -1;
     }
+
     if (ret == Z_STREAM_END)
       break;
     if (ret != Z_OK) {
@@ -185,12 +237,21 @@ int compress_gzip_buffer(const void *data, size_t len, buf_t *out)
       buf_free(out);
       return -1;
     }
-    if (zs.avail_out == 0)
-      continue;
-    break;
+    /*
+     * Keep looping while the output buffer was completely consumed. Breaking
+     * out before Z_STREAM_END would drop the trailer and truncate the
+     * stream.
+     */
+    if (zs.avail_out != 0)
+      break;
   }
 
   deflateEnd(&zs);
+
+  if (gzip_append_trailer(out, crc, (unsigned long)len) != 0) {
+    buf_free(out);
+    return -1;
+  }
   return 0;
 }
 
