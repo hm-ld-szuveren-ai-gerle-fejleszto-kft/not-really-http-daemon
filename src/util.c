@@ -417,7 +417,13 @@ void remove_dot_segments(char *path)
     else if (j >= 1 && in[j - 1] == '.')
       tail_dot = 1;
 
-    if (tail_dot && o > out && *(o - 1) != '/')
+    /*
+     * The trailing slash can only be added if there is room. The buffer
+     * was allocated by the caller with enough space for the input length
+     * plus a NUL terminator; adding a character here could overflow by
+     * one byte if the output is already at the limit. Check before writing.
+     */
+    if (tail_dot && o > out && *(o - 1) != '/' && o < out + n)
       *o++ = '/';
   }
 

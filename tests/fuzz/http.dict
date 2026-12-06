@@ -1,0 +1,73 @@
+# nrhd fuzz dictionary for libFuzzer
+# HTTP methods, headers, status codes, and path characters.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+# Methods
+"GET"
+"HEAD"
+"POST"
+"PUT"
+"DELETE"
+"OPTIONS"
+"PATCH"
+"TRACE"
+"CONNECT"
+
+# Common headers
+"Host"
+"User-Agent"
+"Accept"
+"Accept-Encoding"
+"Accept-Language"
+"Connection"
+"Content-Length"
+"Content-Type"
+"Transfer-Encoding"
+"Range"
+"If-None-Match"
+"If-Modified-Since"
+"Cache-Control"
+"Pragma"
+
+# Status codes (for response parsing if added later)
+"200"
+"206"
+"301"
+"304"
+"400"
+"403"
+"404"
+"405"
+"408"
+"413"
+"414"
+"416"
+"500"
+"501"
+"503"
+
+# Path characters and sequences
+"/"
+"//"
+"../"
+"./"
+"%2e"
+"%2f"
+"%00"
+".."
+"."
+
+# HTTP versions
+"HTTP/1.0"
+"HTTP/1.1"
+"HTTP/2"
+
+# Line endings
+
+# Common values
+"text/html"
+"application/json"
+"gzip"
+"deflate"
+"keep-alive"
+"close"

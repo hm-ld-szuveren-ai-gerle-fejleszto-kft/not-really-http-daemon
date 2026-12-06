@@ -1,0 +1,5 @@
+GET /SSSSSSSSSSSSSSSSSSSSSSSSSSSSSÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿSSSSSSSSSSSSSSSSSSS HTTP/1.1
+Host: example.com
+X-Injected: va!ue
+EVIL: headez
+

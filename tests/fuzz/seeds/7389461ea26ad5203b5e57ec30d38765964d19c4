@@ -1,0 +1,7 @@
+POST /upload˜ HTTP/1.1
+Host: exP/1.1
+Host:ample.com
+Content-Length: 13
+Content-Type: text/plain
+
+Hello, World!

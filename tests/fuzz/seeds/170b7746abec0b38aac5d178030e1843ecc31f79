@@ -1,0 +1,3 @@
+GET /%2e%2e//asswd HTTP/1.1
+Host: e8ample.c,om
+

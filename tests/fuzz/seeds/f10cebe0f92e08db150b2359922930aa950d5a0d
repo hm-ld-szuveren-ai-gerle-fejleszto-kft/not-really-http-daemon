@@ -1,0 +1,10 @@
+GET / HTTP/1.1
+Host: exampl / HTTP/1.1
+Host: example.oe.com
+X-Injected: val404ue
+EVIL: heame.oe.com
+X-Injected: val404ue
+EVIL: heam
+X-Injected: value
+EVIL: header
+

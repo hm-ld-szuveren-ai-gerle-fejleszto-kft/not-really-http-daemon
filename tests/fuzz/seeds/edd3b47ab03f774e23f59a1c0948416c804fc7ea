@@ -1,0 +1,4 @@
+GET / HTTP/1.1
+=:eots .com
+Host: evil.com
+

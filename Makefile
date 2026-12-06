@@ -46,7 +46,11 @@ UBSAN_FLAGS  := -fsanitize-recover=all -fno-sanitize-recover=undefined
 TSAN_CFLAGS  := -fsanitize=thread -fno-omit-frame-pointer -g
 TSAN_LDFLAGS := -fsanitize=thread
 
-# Fuzzing: libFuzzer via clang. Available on Linux CI and macOS via Homebrew LLVM.
+# Fuzzing: libFuzzer via clang. Apple clang does not ship the libFuzzer
+# runtime; Homebrew LLVM does. Prefer brew llvm's clang when available, and
+# fall back to the system clang (which works on Linux CI where clang ships
+# the runtime).
+FUZZ_CC := $(shell if [ -x /opt/homebrew/opt/llvm/bin/clang ]; then echo /opt/homebrew/opt/llvm/bin/clang; else echo $(CC); fi)
 FUZZ_CFLAGS  := -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g
 FUZZ_LDFLAGS := -fsanitize=fuzzer,address,undefined
 
@@ -150,8 +154,11 @@ REL_BIN     := build/nrhd-release
 REL_TESTBIN := build/unit-release
 
 # Fuzz build
+# The fuzz objects must be compiled with the same compiler as the link, or
+# the ASan runtime versions won't match (Apple clang vs brew llvm).
 FUZZ_SRC    := tests/fuzz/http_fuzz.c
 FUZZ_BIN   := build/fuzz-http
+FUZZ_OBJ   := $(SRC:src/%.c=build/fuzz_%.o)
 
 .PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec
 
@@ -232,9 +239,13 @@ build/rel_%.o: src/%.c
 
 fuzz: $(FUZZ_BIN)
 
-$(FUZZ_BIN): $(FUZZ_SRC) $(filter-out src/main.o, $(SAN_OBJ))
+$(FUZZ_BIN): $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_SRC) $(filter-out build/san_main.o, $(SAN_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+
+build/fuzz_%.o: src/%.c
+	@mkdir -p build
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -c $< -o $@
 
 # ---------------------------------------------------------------------------
 # Leak detection

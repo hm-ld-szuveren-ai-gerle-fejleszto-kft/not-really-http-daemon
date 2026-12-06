@@ -1,0 +1,6 @@
+GET / HTTP/1.1
+503t: example.ncom
+%00t: HTTP/1.1
+503t: example.ncom
+Host: evil.co evil.com
+
