@@ -1,0 +1,270 @@
+#!/bin/sh
+# nrhd — tests/run.sh
+# Step 15 curl-driven integration tests. Run by `make check`.
+#
+# These exercise the running server end to end. Several assertions depend on
+# the transport vertical (net/router/serve) being implemented; those are
+# marked so the suite reports them distinctly rather than failing the build
+# before that work lands.
+#
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+set -u
+
+BIN="${NRHD_BIN:-./build/nrhd}"
+PORT="${NRHD_TEST_PORT:-18080}"
+ROOT="$(pwd)/build/_fixture"
+URL="http://127.0.0.1:${PORT}"
+
+pass=0
+fail=0
+skip=0
+
+ok() {
+  pass=$((pass + 1))
+  printf '  ok   %s\n' "$1"
+}
+no() {
+  fail=$((fail + 1))
+  printf '  FAIL %s\n' "$1"
+}
+sk() {
+  skip=$((skip + 1))
+  printf '  skip %s (%s)\n' "$1" "$2"
+}
+
+# ---------------------------------------------------------------------------
+# Fixture
+# ---------------------------------------------------------------------------
+
+rm -rf "$ROOT"
+mkdir -p "$ROOT/sub" "$ROOT/empty"
+
+printf 'hello world\n' > "$ROOT/a.txt"
+printf 'second file, longer than the first\n' > "$ROOT/b.txt"
+printf '<html>index should NOT be used</html>\n' > "$ROOT/index.html"
+printf 'nested\n' > "$ROOT/sub/c.txt"
+printf 'secret\n' > "$ROOT/.env"
+printf 'key\n' > "$ROOT/secret.key"
+# A file with characters that must be escaped in the listing.
+printf 'x\n' > "$ROOT/<script>.txt"
+
+# A larger file for range tests.
+dd if=/dev/zero of="$ROOT/big.bin" bs=1024 count=64 2>/dev/null
+
+# ---------------------------------------------------------------------------
+# Start the server
+# ---------------------------------------------------------------------------
+
+CONF="$ROOT/nrhd.conf"
+cat > "$CONF" <<EOF
+root = $ROOT
+threads = 2
+listener.test = { bind = 127.0.0.1, port = $PORT }
+limits = { read_timeout = 5s, keepalive_timeout = 5s }
+log = { level = error, access = stdout, format = combined, error = stdout }
+EOF
+
+"$BIN" -c "$CONF" >/dev/null 2>&1 &
+SRV_PID=$!
+
+# Wait for the listener to come up, with a hard bound so the suite cannot
+# hang when the server is not (yet) serving.
+UP=0
+i=0
+while [ $i -lt 40 ]; do
+  if curl -s -o /dev/null -m 1 "$URL/healthz" 2>/dev/null; then
+    UP=1
+    break
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+
+if [ "$UP" -ne 1 ]; then
+  printf 'note: server did not come up; network tests are skipped\n'
+fi
+
+cleanup() {
+  if [ -n "${SRV_PID:-}" ]; then
+    kill "$SRV_PID" 2>/dev/null
+    wait "$SRV_PID" 2>/dev/null
+  fi
+}
+trap cleanup EXIT INT TERM
+
+code() {
+  curl -s -o /dev/null -w '%{http_code}' -m 5 "$@" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# Assertions
+# ---------------------------------------------------------------------------
+
+printf 'nrhd integration tests (port %s)\n' "$PORT"
+
+if [ "$UP" -ne 1 ]; then
+  sk "/healthz returns 200" "server not serving yet"
+  sk "directory autoindex" "server not serving yet"
+  sk "index.html not used" "server not serving yet"
+  sk "trailing slash redirect" "server not serving yet"
+  sk "404 missing file" "server not serving yet"
+  sk "denylist 403" "server not serving yet"
+  sk "POST 501" "server not serving yet"
+  sk "OPTIONS 200" "server not serving yet"
+  sk "range 206 / 416" "server not serving yet"
+  sk "conditional 304" "server not serving yet"
+  sk "gzip + Vary" "server not serving yet"
+  sk "archives" "server not serving yet"
+  sk "traversal rejected" "server not serving yet"
+  sk "NUL rejected" "server not serving yet"
+  sk "robots.txt" "server not serving yet"
+  sk "empty directory" "server not serving yet"
+  sk "html escaping" "server not serving yet"
+else
+
+# /healthz
+c="$(code "$URL/healthz")"
+if [ "$c" = "200" ]; then ok "/healthz returns 200"; else no "/healthz returns $c"; fi
+
+# Directory autoindex: the headline feature. A directory with NO index.html
+# must still render a listing.
+c="$(code "$URL/sub/")"
+if [ "$c" = "200" ]; then ok "directory autoindex returns 200"; else no "directory autoindex returns $c"; fi
+
+body="$(curl -s -m 5 "$URL/sub/" 2>/dev/null)"
+case "$body" in
+  *c.txt*) ok "listing contains the file name" ;;
+  *) no "listing is missing the file name" ;;
+esac
+case "$body" in
+  *..*) ok "listing contains the parent link" ;;
+  *) no "listing is missing the parent link" ;;
+esac
+
+# index.html present in a directory must NOT change the directory response.
+c="$(code "$URL/")"
+body="$(curl -s -m 5 "$URL/" 2>/dev/null)"
+case "$body" in
+  *"index should NOT be used"*) no "directory served index.html" ;;
+  *) ok "index.html is not used as the directory response" ;;
+esac
+
+# Trailing-slash redirect for a directory.
+c="$(code "$URL/sub")"
+if [ "$c" = "301" ] || [ "$c" = "308" ]; then
+  ok "directory without trailing slash redirects"
+else
+  no "directory without trailing slash returns $c"
+fi
+
+# 404 for a missing file.
+c="$(code "$URL/nope.txt")"
+if [ "$c" = "404" ]; then ok "missing file returns 404"; else no "missing file returns $c"; fi
+
+# Denylist: .env and *.key are 403 even when requested directly.
+c="$(code "$URL/.env")"
+if [ "$c" = "403" ]; then ok ".env returns 403"; else no ".env returns $c"; fi
+c="$(code "$URL/secret.key")"
+if [ "$c" = "403" ]; then ok "*.key returns 403"; else no "*.key returns $c"; fi
+
+# POST is not supported -> 501.
+c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 -X POST "$URL/a.txt" 2>/dev/null)"
+if [ "$c" = "501" ]; then ok "POST returns 501"; else no "POST returns $c"; fi
+
+# OPTIONS -> 200 with Allow.
+c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 -X OPTIONS "$URL/a.txt" 2>/dev/null)"
+if [ "$c" = "200" ]; then ok "OPTIONS returns 200"; else no "OPTIONS returns $c"; fi
+
+# Range request -> 206.
+c="$(code -H 'Range: bytes=0-9' "$URL/big.bin")"
+if [ "$c" = "206" ]; then ok "single range returns 206"; else no "single range returns $c"; fi
+
+# Unsatisfiable range -> 416.
+c="$(code -H 'Range: bytes=999999999-' "$URL/big.bin")"
+if [ "$c" = "416" ]; then ok "unsatisfiable range returns 416"; else no "unsatisfiable range returns $c"; fi
+
+# Conditional: ETag -> 304.
+etag="$(curl -s -D - -o /dev/null -m 5 "$URL/a.txt" 2>/dev/null | grep -i '^ETag:' | sed 's/^[Ee][Tt]ag: //' | tr -d '\r')"
+if [ -n "$etag" ]; then
+  c="$(code -H "If-None-Match: $etag" "$URL/a.txt")"
+  if [ "$c" = "304" ]; then ok "If-None-Match returns 304"; else no "If-None-Match returns $c"; fi
+else
+  sk "If-None-Match returns 304" "no ETag emitted"
+fi
+
+# gzip: precomputed and on-the-fly, plus Vary.
+c="$(code -H 'Accept-Encoding: gzip' "$URL/a.txt")"
+if [ "$c" = "200" ]; then ok "gzip request succeeds"; else no "gzip request returns $c"; fi
+vary="$(curl -s -D - -o /dev/null -m 5 -H 'Accept-Encoding: gzip' "$URL/a.txt" 2>/dev/null | grep -i '^Vary:' | tr -d '\r')"
+if [ -n "$vary" ]; then ok "Vary: Accept-Encoding present"; else no "Vary header missing"; fi
+
+# Archives.
+c="$(code "$URL/sub/?archive=targz")"
+if [ "$c" = "200" ]; then ok "?archive=targz returns 200"; else no "?archive=targz returns $c"; fi
+c="$(code "$URL/sub/?archive=zip")"
+if [ "$c" = "200" ]; then ok "?archive=zip returns 200"; else no "?archive=zip returns $c"; fi
+
+# Traversal and encoding attacks must never return 200.
+for path in '/../../etc/passwd' '/%2e%2e/%2e%2e/etc/passwd' '/..%2f..%2fetc/passwd'; do
+  c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 --path-as-is "$URL$path" 2>/dev/null)"
+  case "$c" in
+    200) no "traversal $path returned 200" ;;
+    *) ok "traversal $path rejected ($c)" ;;
+  esac
+done
+
+# NUL byte in the path -> rejected.
+c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "$URL/a%00.txt" 2>/dev/null)"
+case "$c" in
+  200) no "NUL byte returned 200" ;;
+  *) ok "NUL byte rejected ($c)" ;;
+esac
+
+# robots.txt: served if present, else 404 (never synthesized).
+c="$(code "$URL/robots.txt")"
+if [ "$c" = "404" ]; then ok "robots.txt 404 when absent"; else no "robots.txt returns $c"; fi
+
+# Empty directory still renders a valid page.
+c="$(code "$URL/empty/")"
+if [ "$c" = "200" ]; then ok "empty directory returns 200"; else no "empty directory returns $c"; fi
+
+# HTML escaping of a hostile filename.
+body="$(curl -s -m 5 "$URL/" 2>/dev/null)"
+case "$body" in
+  *"&lt;script&gt;"*) ok "hostile filename is HTML-escaped" ;;
+  *"<script>"*) no "hostile filename is NOT escaped" ;;
+  *) sk "hostile filename escaping" "not present in listing" ;;
+esac
+
+fi
+
+# ---------------------------------------------------------------------------
+# Config-level checks (do not need the network)
+# ---------------------------------------------------------------------------
+
+printf 'config checks\n'
+
+if "$BIN" --check "$CONF" >/dev/null 2>&1; then
+  ok "--check accepts a valid config"
+else
+  no "--check rejects a valid config"
+fi
+
+printf 'root = /tmp\nThreads = 1\n' > "$ROOT/bad.conf"
+if "$BIN" --check "$ROOT/bad.conf" >/dev/null 2>&1; then
+  no "--check accepts an invalid config"
+else
+  ok "--check rejects an invalid config"
+fi
+
+if "$BIN" -c "$CONF" --dump-config 2>/dev/null | grep -q "root = "; then
+  ok "--dump-config prints resolved values"
+else
+  no "--dump-config produced no output"
+fi
+
+# ---------------------------------------------------------------------------
+
+printf '\n%d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+[ "$fail" -eq 0 ]

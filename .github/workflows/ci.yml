@@ -1,0 +1,29 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build & test
+        run: |
+          sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+          make
+          make check
+
+  openbsd:
+    runs-on: ubuntu-latest
+    name: OpenBSD (QEMU)
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build & test in OpenBSD
+        uses: vmactions/openbsd-vm@v1
+        with:
+          release: "8"
+          prepare: |
+            pkg_add gmake zlib curl
+          run: |
+            gmake
+            gmake check
