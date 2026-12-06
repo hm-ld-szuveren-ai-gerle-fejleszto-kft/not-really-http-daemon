@@ -34,6 +34,14 @@ endif
 # OpenBSD's clang does not support -fsanitize=address, so sanitizers are
 # disabled on that platform. The release build (hardened, no sanitizers) still
 # works and is tested on OpenBSD.
+#
+# OpenBSD stack protection notes:
+#   - Stack protection and retguard are ON BY DEFAULT in the base compiler.
+#   - OpenBSD uses __stack_smash_handler(const char *funcname), not
+#     __stack_chk_fail(void).
+#   - The canary is a hidden __guard_local object in .openbsd.randomdata.
+#   - -fstack-protector-strong is still passed (harmless, and makes the
+#     intent explicit), but the protection is already there.
 # ---------------------------------------------------------------------------
 
 UNAME_S := $(shell uname -s)

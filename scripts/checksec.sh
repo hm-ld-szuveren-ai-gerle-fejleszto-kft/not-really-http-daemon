@@ -50,24 +50,38 @@ FAILURES=0
 # and dynamic symbol tables: on ELF the canary is an *undefined* reference
 # resolved at load time, which `nm -D` reports but a bare `nm` can render
 # differently depending on the toolchain.
+#
+# OpenBSD uses a different scheme entirely, not the Linux/glibc one:
+#   - The failure handler is __stack_smash_handler(const char *funcname),
+#     not __stack_chk_fail(void).
+#   - The canary is a hidden __guard_local object, filled with random data
+#     at exec time by libc, which defines it in the .openbsd.randomdata
+#     section.
+#   - Stack protection and retguard are ON BY DEFAULT in the base compiler;
+#     you do not need to pass -fstack-protector-strong to get them.
+# So on OpenBSD the check looks for __stack_smash_handler / __guard_local
+# and for the .openbsd.randomdata section, not for __stack_chk_fail.
 printf "%-22s " "Stack canary:"
-CANARY_RE='__?stack_chk_fail|__?stack_chk_guard|__?stack_prot[a-z_]*'
-CANARY_SYMS=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
-               | grep -oE "$CANARY_RE" | sort -u | tr '\n' ' ' )
-if [ -n "$CANARY_SYMS" ]; then
-    echo "PASS ($CANARY_SYMS)"
+if [ "$PLATFORM" = "openbsd" ]; then
+    OBS_CANARY_SYMS=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
+                       | grep -oE "__stack_smash_handler|__guard_local|__stack_chk_fail|__stack_chk_guard" \
+                       | sort -u | tr '\n' ' ' )
+    OBS_RANDOMDATA=""
+    if command -v readelf >/dev/null 2>&1; then
+        OBS_RANDOMDATA=$(readelf -S "$BIN" 2>/dev/null | grep -c "openbsd.randomdata")
+    fi
+    if [ -n "$OBS_CANARY_SYMS" ] || [ "${OBS_RANDOMDATA:-0}" -gt 0 ]; then
+        echo "PASS (${OBS_CANARY_SYMS:-symbols} randomdata=$OBS_RANDOMDATA)"
+    else
+        echo "FAIL (no OpenBSD canary symbols or .openbsd.randomdata)"
+        FAILURES=$((FAILURES + 1))
+    fi
 else
-    #
-    # OpenBSD is a known exception, not a regression. Its clang accepts
-    # -fstack-protector-strong (the flag is confirmed on the compile line)
-    # but emits no canary reference at all, so the binary genuinely has no
-    # __stack_chk_fail. Treating that as a hard failure would block every
-    # OpenBSD build on a property the platform does not provide and that we
-    # cannot fix from our side. Report it as a platform limitation instead,
-    # and keep it out of the failure count.
-    #
-    if [ "$PLATFORM" = "openbsd" ]; then
-        echo "N/A (OpenBSD clang emits no canary reference)"
+    CANARY_RE='__?stack_chk_fail|__?stack_chk_guard|__?stack_prot[a-z_]*'
+    CANARY_SYMS=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
+                   | grep -oE "$CANARY_RE" | sort -u | tr '\n' ' ' )
+    if [ -n "$CANARY_SYMS" ]; then
+        echo "PASS ($CANARY_SYMS)"
     else
         RELATED=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
                   | grep -iE "stack|prot|chk" | head -5 | tr '\n' ' ' )
