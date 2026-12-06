@@ -58,7 +58,14 @@ static int simple_error(int root_fd, const cfg_t *cfg, const http_req_t *req,
                         http_resp_t *resp, int status)
 {
   const char *text = http_resp_status_text(status);
-  char body[128];
+  /*
+   * The error body must live on the heap. http_resp_set_body() does not
+   * copy, and the connection driver frees resp.body once the response has
+   * been written — freeing the address of a stack array is a bad-free that
+   * aborts the worker. AddressSanitizer caught this on the first request.
+   */
+  char *body;
+  size_t n;
 
   (void)root_fd;
   (void)cfg;
@@ -66,7 +73,12 @@ static int simple_error(int root_fd, const cfg_t *cfg, const http_req_t *req,
 
   if (!text)
     text = "Error";
-  snprintf(body, sizeof(body), "%s\n", text);
+
+  n = strlen(text) + 2;
+  body = malloc(n);
+  if (!body)
+    return -1;
+  snprintf(body, n, "%s\n", text);
 
   http_resp_init(resp, status, strcmp(req->method, "HEAD") == 0,
                  req->keep_alive);
