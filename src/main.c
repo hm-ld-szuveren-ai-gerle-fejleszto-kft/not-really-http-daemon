@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <nrhd/config.h>
+#include <nrhd/pandoc_backend.h>
 #include <nrhd/log.h>
 #include <nrhd/net.h>
 #include <nrhd/version.h>
@@ -270,8 +271,21 @@ int main(int argc, char **argv)
   }
   cfg_errs_free(&errs);
 
+  /*
+   * Initialise the markdown backend before the listeners start (Q129), so
+   * pandoc-server is up before the first request can arrive. A spawn failure
+   * is not fatal: pb_init logs and leaves the subprocess path available,
+   * because refusing to start would take the whole server down over something
+   * the fallback handles.
+   */
+  if (cfg_markdown_enabled(cfg)) {
+    if (pb_init(cfg) != 0)
+      log_warn("markdown: backend initialisation failed; /md/ will not render");
+  }
+
   if (net_start(cfg, &srv) != 0) {
     log_error("failed to start listeners");
+    pb_shutdown();
     log_shutdown();
     cfg_destroy(cfg);
     return 1;
@@ -282,6 +296,7 @@ int main(int argc, char **argv)
     if (net_daemonize(cfg->pidfile) != 0) {
       log_error("daemonize failed");
       net_stop(srv);
+      pb_shutdown();
       log_shutdown();
       cfg_destroy(cfg);
       return 1;
@@ -295,6 +310,7 @@ int main(int argc, char **argv)
           cfg->group && *cfg->group ? cfg->group : NULL) != 0) {
       log_error("privilege drop failed");
       net_stop(srv);
+      pb_shutdown();
       log_shutdown();
       cfg_destroy(cfg);
       return 1;
@@ -306,6 +322,7 @@ int main(int argc, char **argv)
     if (net_chroot(cfg->chroot) != 0) {
       log_error("chroot failed");
       net_stop(srv);
+      pb_shutdown();
       log_shutdown();
       cfg_destroy(cfg);
       return 1;
@@ -317,6 +334,7 @@ int main(int argc, char **argv)
   rc = net_run(srv);
 
   net_stop(srv);
+  pb_shutdown();
   log_shutdown();
   cfg_destroy(cfg);
   return rc;

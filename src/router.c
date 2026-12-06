@@ -28,6 +28,7 @@
 #include <nrhd/http_req.h>
 #include <nrhd/http_resp.h>
 #include <nrhd/log.h>
+#include <nrhd/markdown.h>
 #include <nrhd/router.h>
 #include <nrhd/security.h>
 #include <nrhd/serve.h>
@@ -154,6 +155,28 @@ int router_dispatch(int root_fd, const cfg_t *cfg, const http_req_t *req,
       return 0;
     }
     return endpoints_healthz(resp, is_head, keep_alive);
+  }
+
+  /*
+   * ---- /md/ markdown rendering ----
+   *
+   * This branch sits before sec_resolve because the request path and the
+   * on-disk path differ: /md/foo is served from markdown/foo.md. md_serve
+   * does the mapping itself and then resolves the mapped path through the
+   * ordinary trust boundary, so the denylist, the symlink-escape check, the
+   * special-file rule, and traversal rejection all still apply.
+   *
+   * When the feature is off, /md/ falls through to the normal file path and
+   * 404s like any other unknown prefix, which is the quiet behaviour
+   * auto-detection is meant to produce.
+   */
+  if (md_is_request(path) && cfg_markdown_enabled(cfg)) {
+    int md_rc = md_serve(root_fd, cfg, req, resp);
+    if (md_rc == 0)
+      return 0;
+    /* A mapping failure is a 404, not a fall-through. */
+    simple_error(root_fd, cfg, req, resp, 404);
+    return 0;
   }
 
   /*

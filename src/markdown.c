@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <nrhd/autoindex.h>
@@ -157,6 +158,63 @@ static long long md_mtime_sec(const struct stat *st)
 #else
   return (long long)st->st_mtime;
 #endif
+}
+
+/*
+ * Map a /md/ URL to its directory form, ignoring any .md suffix.
+ *
+ *   /md/docs    -> markdown/docs
+ *   /md/docs/   -> markdown/docs
+ *   /md/docs.md -> markdown/docs
+ *
+ * md_serve uses this to decide whether a suffix-less URL names a directory or
+ * a file. Without it, /md/docs would resolve to markdown/docs.md — a file that
+ * does not exist when docs is a directory — and 404 instead of redirecting.
+ */
+int md_map_dir_path(const char *url_path, const cfg_t *cfg, char *out, size_t sz)
+{
+  const char *dir;
+  const char *rest;
+  size_t dlen, rlen;
+
+  if (!url_path || !cfg || !out || sz == 0)
+    return -1;
+
+  dir = (cfg->markdown.dir && *cfg->markdown.dir) ? cfg->markdown.dir
+                                                  : "markdown";
+  dlen = strlen(dir);
+
+  if (strcmp(url_path, "/md") == 0 || strcmp(url_path, "/md/") == 0) {
+    if (snprintf(out, sz, "%s", dir) >= (int)sz)
+      return -1;
+    return 0;
+  }
+
+  if (strncmp(url_path, NRHD_MD_PREFIX, 4) != 0)
+    return -1;
+
+  rest = url_path + 4;
+  rlen = strlen(rest);
+
+  /* Drop a trailing slash. */
+  while (rlen > 0 && rest[rlen - 1] == '/')
+    rlen--;
+
+  /* Drop a trailing .md. */
+  if (rlen >= 3 && strcmp(rest + rlen - 3, ".md") == 0)
+    rlen -= 3;
+
+  if (rlen == 0) {
+    if (snprintf(out, sz, "%s", dir) >= (int)sz)
+      return -1;
+    return 0;
+  }
+
+  if (dlen + 1 + rlen + 1 > sz)
+    return -1;
+  if (snprintf(out, sz, "%s/%.*s", dir, (int)rlen, rest) >= (int)sz)
+    return -1;
+  return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -534,8 +592,9 @@ static char *md_breadcrumbs(const char *url_path)
   char *copy;
   char *tok;
   char *save = NULL;
-  int first = 1;
-  size_t depth = 0;
+  char **segs = NULL;
+  size_t nsegs = 0, cap = 0, i;
+  int had_seg = 0;
 
   if (!url_path)
     return NULL;
@@ -544,52 +603,84 @@ static char *md_breadcrumbs(const char *url_path)
   if (!copy)
     return NULL;
 
+  /*
+   * Split into segments first, so the last one can be rendered as the current
+   * page rather than as a link. Walking and emitting in one pass would make
+   * the file name look like a directory and produce a trailing slash that
+   * does not belong to it.
+   */
+  for (tok = strtok_r(copy, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
+    if (!*tok)
+      continue;
+    if (nsegs == cap) {
+      char **np = realloc(segs, (cap ? cap * 2 : 8) * sizeof(char *));
+      if (!np) {
+        free(copy);
+        free(segs);
+        return NULL;
+      }
+      segs = np;
+      cap = cap ? cap * 2 : 8;
+    }
+    segs[nsegs++] = tok;
+  }
+
   buf_init(&b);
+  /* The first segment of a /md/ path is the prefix itself, so it is the
+   * "md" crumb; every later segment is a real directory or the page. */
   if (buf_append_str(&b, "<a href=\"/md/\">md</a>") != 0) {
     free(copy);
+    free(segs);
     buf_free(&b);
     return NULL;
   }
 
-  for (tok = strtok_r(copy, "/", &save); tok; tok = strtok_r(NULL, "/", &save)) {
-    char *esc;
+  /*
+   * Skip segment 0 (the "md" prefix, already rendered as the root crumb).
+   * The final segment is the current page and is not a link.
+   */
+  for (i = 1; i < nsegs; i++) {
+    char *esc = html_escape(segs[i]);
 
-    if (!*tok)
-      continue;
-
-    depth++;
-    esc = html_escape(tok);
     if (!esc) {
       free(copy);
+      free(segs);
       buf_free(&b);
       return NULL;
     }
-
-    if (buf_printf(&b, " / ") != 0) {
+    if (buf_append_str(&b, " / ") != 0) {
       free(esc);
       free(copy);
+      free(segs);
       buf_free(&b);
       return NULL;
     }
-
-    /*
-     * Intermediate segments are directories and get a trailing slash so the
-     * router does not need a second redirect (Q95).
-     */
-    if (buf_printf(&b, "<a href=\"/md/%.*s/\">%s</a>",
-                   (int)strlen(esc), esc, esc) != 0) {
-      free(esc);
-      free(copy);
-      buf_free(&b);
-      return NULL;
+    if (i + 1 == nsegs) {
+      /* The current page: plain text, no link. */
+      if (buf_append_str(&b, esc) != 0) {
+        free(esc);
+        free(copy);
+        free(segs);
+        buf_free(&b);
+        return NULL;
+      }
+    } else {
+      /* An intermediate directory: link to its /md/ listing. */
+      if (buf_printf(&b, "<a href=\"/md/%s/\">%s</a>", segs[i], esc) != 0) {
+        free(esc);
+        free(copy);
+        free(segs);
+        buf_free(&b);
+        return NULL;
+      }
     }
     free(esc);
-    first = 0;
-    (void)first;
-    (void)depth;
+    had_seg = 1;
   }
+  (void)had_seg;
 
   free(copy);
+  free(segs);
   return b.p;   /* ownership transfers */
 }
 
@@ -766,6 +857,7 @@ int md_serve(int root_fd, const cfg_t *cfg, const http_req_t *req,
   struct stat st;
   int fd;
   int rc = -1;
+  int is_head = (strcmp(req->method, "HEAD") == 0);
 
   if (!cfg || !req || !resp)
     return -1;
@@ -779,6 +871,29 @@ int md_serve(int root_fd, const cfg_t *cfg, const http_req_t *req,
   if (md_map_path(req->path, cfg, src_rel, sizeof(src_rel)) != 0) {
     md_error(cfg, req, resp, 404);
     return 0;
+  }
+
+  /*
+   * A URL without a trailing slash could name either a directory or a file:
+   * /md/docs is markdown/docs/ when docs is a directory, and markdown/docs.md
+   * when it is a file. md_map_path appends ".md" for the file case, so the
+   * directory case has to be probed separately or /md/docs would resolve to a
+   * non-existent markdown/docs.md and 404 instead of redirecting.
+   *
+   * Probe the suffix-less form first. If it is a directory, redirect; if it is
+   * not, use the .md mapping.
+   */
+  {
+    char base_rel[4096];
+    struct stat bst;
+
+    if (md_map_dir_path(req->path, cfg, base_rel, sizeof(base_rel)) == 0 &&
+        sec_resolve(root_fd, base_rel, rel, sizeof(rel), &bst) == 0 &&
+        S_ISDIR(bst.st_mode)) {
+      /* It is a directory: fall through to the redirect below. */
+      memcpy(&st, &bst, sizeof(st));
+      goto have_target;
+    }
   }
 
   sec_rc = sec_resolve(root_fd, src_rel, rel, sizeof(rel), &st);
@@ -803,11 +918,38 @@ int md_serve(int root_fd, const cfg_t *cfg, const http_req_t *req,
     return 0;
   }
 
+have_target:
   /*
    * A directory under /md/ is a listing, not a render. The hrefs are rewritten
-   * by the caller's listing path so links stay inside /md/ (Q6).
+   * by the listing path so links stay inside /md/ (Q6).
+   *
+   * A directory without a trailing slash is redirected first, mirroring the
+   * router's own behaviour (Q95): relative links inside the listing must
+   * resolve against the directory rather than against its parent.
    */
   if (S_ISDIR(st.st_mode)) {
+    size_t plen = strlen(req->path);
+
+    if (plen == 0 || req->path[plen - 1] != '/') {
+      char loc[4200];
+      int n;
+
+      if (req->query && *req->query)
+        n = snprintf(loc, sizeof(loc), "%s/?%s", req->path, req->query);
+      else
+        n = snprintf(loc, sizeof(loc), "%s/", req->path);
+
+      if (n < 0 || (size_t)n >= sizeof(loc)) {
+        md_error(cfg, req, resp, 500);
+        return 0;
+      }
+      http_resp_init(resp, 301, is_head, req->keep_alive);
+      http_resp_set_content_type(resp, "text/plain; charset=utf-8");
+      http_resp_add_header(resp, "Location", loc);
+      http_resp_set_content_length(resp, 0);
+      return 0;
+    }
+
     rc = md_serve_dir(root_fd, cfg, req, resp, src_rel);
     return rc;
   }
@@ -862,6 +1004,74 @@ static char *md_raw_href(const char *rel)
   return b.p;
 }
 
+/*
+ * Evaluate If-None-Match / If-Modified-Since against the source's validators.
+ *
+ * serve.c has the same logic, but it is static there and operates on a file it
+ * is about to stream. Here the decision has to happen before rendering,
+ * because a 304 that still runs pandoc would waste the entire point of the
+ * check.
+ *
+ * Returns 1 when the client's copy is fresh (send 304), 0 otherwise.
+ */
+static int md_conditional_fresh(const http_req_t *req, const struct stat *st)
+{
+  char etag[64];
+  time_t mtime;
+
+  if (!req || !st)
+    return 0;
+
+  serve_format_etag(st, etag, sizeof(etag));
+  mtime = md_mtime_sec(st);
+
+  if (req->if_none_match && *req->if_none_match) {
+    /*
+     * A weak or wildcard validator still counts as a match: the client is
+     * saying "tell me if this changed", and the ETag is derived from the
+     * source's inode, mtime, and size, so equality is the answer it wants.
+     */
+    const char *p = req->if_none_match;
+    while (*p) {
+      const char *end = p;
+      while (*end && *end != ',' && *end != ' ')
+        end++;
+      {
+        size_t n = (size_t)(end - p);
+        while (n > 0 && (*p == ' ' || *p == '\t')) { n--; p++; }
+        if (n >= 2 && *p == 'W' && *(p + 1) == '/') {
+          /* Strip the weak flag for comparison. */
+        } else if (strcmp(p, "*") == 0) {
+          return 1;
+        } else if (n == strlen(etag) && strncmp(p, etag, n) == 0) {
+          return 1;
+        }
+      }
+      p = end;
+      while (*p == ' ' || *p == ',' || *p == '\t')
+        p++;
+    }
+  }
+
+  if (req->if_modified_since && *req->if_modified_since) {
+    /*
+     * If-Modified-Since is honoured only when If-None-Match did not match.
+     * HTTP gives precedence to the stronger validator.
+     */
+    struct tm tm;
+    time_t client;
+
+    memset(&tm, 0, sizeof(tm));
+    if (strptime(req->if_modified_since, "%a, %d %b %Y %H:%M:%S GMT", &tm)) {
+      client = timegm(&tm);
+      if (client != (time_t)-1 && mtime <= client)
+        return 1;
+    }
+  }
+
+  return 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* File serving                                                        */
 /* ------------------------------------------------------------------ */
@@ -892,6 +1102,16 @@ static int md_serve_file(int root_fd, const cfg_t *cfg,
   int rc = -1;
 
   (void)root_fd;
+
+  /*
+   * A conditional request is answered before anything expensive happens: a 304
+   * that still ran pandoc would defeat the purpose of the check (Q37).
+   */
+  if (md_conditional_fresh(req, st)) {
+    http_resp_init(resp, 304, is_head, req->keep_alive);
+    http_resp_set_content_length(resp, 0);
+    return 0;
+  }
 
   /* Read the source. */
   {
@@ -981,11 +1201,21 @@ static int md_serve_file(int root_fd, const cfg_t *cfg,
   /* Q40/Q52: gzip is handled downstream; Vary tells caches it matters. */
   http_resp_add_header(resp, "Vary", "Accept-Encoding");
 
-  if (!is_head)
+  if (!is_head) {
+    /*
+     * http_resp_set_body() does NOT copy: the connection driver frees
+     * resp.body once the response has been written. buf_free() here would
+     * release the same memory the response now points at, so the body is read
+     * after free — which is what produced garbage on the wire. Ownership of
+     * the buffer transfers to the response instead.
+     */
     http_resp_set_body(resp, page.p, page.len);
+    page.p = NULL;
+    page.len = 0;
+  }
+  buf_free(&page);
 
   rc = 0;
-  buf_free(&page);
   free(title);
   free(display);
   if (owned)
@@ -1054,11 +1284,19 @@ static int md_serve_dir(int root_fd, const cfg_t *cfg,
   http_resp_set_content_length(resp, page.len);
   http_resp_add_header(resp, "Vary", "Accept-Encoding");
 
-  if (!is_head)
+  if (!is_head) {
+    /*
+     * Same ownership transfer as the file path: http_resp_set_body() does not
+     * copy, so the buffer must outlive this function. Freeing it here would
+     * leave the response pointing at released memory.
+     */
     http_resp_set_body(resp, page.p, page.len);
+    page.p = NULL;
+    page.len = 0;
+  }
+  buf_free(&page);
 
   rc = 0;
-  buf_free(&page);
   ai_listing_free(l);
   return rc;
 }

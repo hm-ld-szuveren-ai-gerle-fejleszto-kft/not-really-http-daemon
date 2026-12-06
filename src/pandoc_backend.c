@@ -661,6 +661,17 @@ int pb_render(const char *src, size_t len, char **out, size_t *out_len,
   *out = NULL;
 
   /*
+   * Refuse to render when the backend was never initialised. The subprocess
+   * path calls execlp(pb.pandoc, ...), and a NULL program name there is a
+   * crash, not an error — AddressSanitizer caught this the first time a
+   * request reached the renderer before pb_init had run.
+   */
+  if (!pb.inited || !pb.pandoc || !pb.extensions) {
+    log_error("markdown: render requested but the backend is not initialised");
+    return -1;
+  }
+
+  /*
    * Q10: try the server first on any configuration where it is up. Every
    * failure mode — connection, timeout, non-200, pandoc error — falls through
    * to the subprocess path rather than surfacing as a 500.

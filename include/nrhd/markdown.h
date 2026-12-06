@@ -43,6 +43,12 @@ int md_is_request(const char *path);
 int md_map_path(const char *url_path, const cfg_t *cfg, char *out, size_t sz);
 
 /*
+ * Map a /md/ URL to its directory form, ignoring any .md suffix. Used to
+ * decide whether a suffix-less URL names a directory or a file.
+ */
+int md_map_dir_path(const char *url_path, const cfg_t *cfg, char *out, size_t sz);
+
+/*
  * Strip a trailing ".md" from `name` in place. Returns 1 when a suffix was
  * removed, 0 when the name did not carry one.
  */
