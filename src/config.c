@@ -170,6 +170,17 @@ const cfg_key_t cfg_schema[] = {
   { "features.zip",              "bool",  "true",          "",
     "serve directory .zip archives", 0 },
 
+  { "sandbox",                   "block", "",              "",
+    "OpenBSD syscall sandbox (pledge/unveil)", 0 },
+  { "sandbox.enabled",            "bool",  "true",          "",
+    "enable the sandbox (OpenBSD only; no-op elsewhere)", 0 },
+  { "sandbox.pledge_promises",    "list",
+    "[\"stdio\",\"rpath\",\"wpath\",\"cpath\",\"inet\",\"proc\",\"exec\"]", "",
+    "pledge(2) promises", 0 },
+  { "sandbox.unveil_paths",       "list",
+    "[\"<root>\"]", "",
+    "paths to unveil read-only", 0 },
+
   { "daemon",                    "bool",  "false",         "",
     "daemonize after bind", 0 },
   { "pidfile",                   "path",  "\"\"",          "",
@@ -1504,6 +1515,18 @@ static void cfg_init_defaults(cfg_t *c)
   c->features.tar_gz = 1;
   c->features.zip = 1;
 
+  /*
+   * Sandbox defaults: enabled on OpenBSD, no-op elsewhere. The default
+   * promises cover the server's actual needs (logging, pidfiles, subprocess
+   * spawning, threading) without granting more. unveil exposes the document
+   * root read-only.
+   */
+  c->sandbox.enabled = 1;
+  c->sandbox.pledge_promises = NULL;
+  c->sandbox.npromises = 0;
+  c->sandbox.unveil_paths = NULL;
+  c->sandbox.nunveil = 0;
+
   c->daemon = 0;
   c->pidfile = xstrdup("");
   c->user = xstrdup("");
@@ -1542,6 +1565,8 @@ void cfg_free(cfg_t *c)
   free_strv(c->log.forwarded, c->log.nforwarded);
   free(c->mime.types_file);
   free_strv(c->compression.types, c->compression.ntypes);
+  free_strv(c->sandbox.pledge_promises, c->sandbox.npromises);
+  free_strv(c->sandbox.unveil_paths, c->sandbox.nunveil);
   free(c->pidfile);
   free(c->user);
   free(c->group);
@@ -1928,6 +1953,35 @@ static int apply_node(cfg_t *c, const cfg_node_t *n)
   if (strcmp(n->path, "features.tar_gz") == 0) { c->features.tar_gz = n->u.b; return 0; }
   if (strcmp(n->path, "features.zip") == 0) { c->features.zip = n->u.b; return 0; }
 
+  /* sandbox.* */
+  if (strcmp(n->path, "sandbox.enabled") == 0) { c->sandbox.enabled = n->u.b; return 0; }
+  if (strcmp(n->path, "sandbox.pledge_promises") == 0) {
+    size_t i;
+    free_strv(c->sandbox.pledge_promises, c->sandbox.npromises);
+    c->sandbox.pledge_promises =
+      calloc(n->u.list.n ? n->u.list.n : 1, sizeof(char *));
+    c->sandbox.npromises = 0;
+    if (!c->sandbox.pledge_promises)
+      return -1;
+    for (i = 0; i < n->u.list.n; i++)
+      c->sandbox.pledge_promises[c->sandbox.npromises++] =
+        xstrdup(n->u.list.v[i]->u.s ? n->u.list.v[i]->u.s : "");
+    return 0;
+  }
+  if (strcmp(n->path, "sandbox.unveil_paths") == 0) {
+    size_t i;
+    free_strv(c->sandbox.unveil_paths, c->sandbox.nunveil);
+    c->sandbox.unveil_paths =
+      calloc(n->u.list.n ? n->u.list.n : 1, sizeof(char *));
+    c->sandbox.nunveil = 0;
+    if (!c->sandbox.unveil_paths)
+      return -1;
+    for (i = 0; i < n->u.list.n; i++)
+      c->sandbox.unveil_paths[c->sandbox.nunveil++] =
+        xstrdup(n->u.list.v[i]->u.s ? n->u.list.v[i]->u.s : "");
+    return 0;
+  }
+
   return 0;
 }
 
@@ -2274,6 +2328,18 @@ char *cfg_render(const cfg_t *c)
   buf_printf(&b, "  healthz = %s\n", c->features.healthz ? "true" : "false");
   buf_printf(&b, "  tar_gz = %s\n", c->features.tar_gz ? "true" : "false");
   buf_printf(&b, "  zip = %s\n", c->features.zip ? "true" : "false");
+  buf_printf(&b, "}\n");
+
+  buf_printf(&b, "sandbox = {\n");
+  buf_printf(&b, "  enabled = %s\n", c->sandbox.enabled ? "true" : "false");
+  buf_printf(&b, "  pledge_promises = [");
+  for (size_t i = 0; i < c->sandbox.npromises; i++)
+    buf_printf(&b, "%s\"%s\"", i ? ", " : "", c->sandbox.pledge_promises[i]);
+  buf_printf(&b, "]\n");
+  buf_printf(&b, "  unveil_paths = [");
+  for (size_t i = 0; i < c->sandbox.nunveil; i++)
+    buf_printf(&b, "%s\"%s\"", i ? ", " : "", c->sandbox.unveil_paths[i]);
+  buf_printf(&b, "]\n");
   buf_printf(&b, "}\n");
 
   buf_printf(&b, "daemon = %s\n", c->daemon ? "true" : "false");

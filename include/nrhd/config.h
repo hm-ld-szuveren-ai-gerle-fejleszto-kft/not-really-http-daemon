@@ -175,6 +175,19 @@ typedef struct cfg_features {
   int zip;
 } cfg_features_t;
 
+/*
+ * OpenBSD syscall sandbox (pledge/unveil). Enabled by default on OpenBSD;
+ * no-op elsewhere. pledge() is irreversible and called once at startup;
+ * SIGHUP reload does not re-pledge.
+ */
+typedef struct cfg_sandbox {
+  int    enabled;           /* 0 = no sandbox */
+  char **pledge_promises;   /* e.g. "stdio", "rpath", "inet" */
+  size_t npromises;
+  char **unveil_paths;      /* paths to unveil, read-only */
+  size_t nunveil;
+} cfg_sandbox_t;
+
 typedef struct cfg {
   char *config_path;         /* file actually loaded, or NULL */
 
@@ -190,6 +203,7 @@ typedef struct cfg {
   cfg_mime_t       mime;
   cfg_compression_t compression;
   cfg_features_t   features;
+  cfg_sandbox_t    sandbox;
 
   int   daemon;
   char *pidfile;
