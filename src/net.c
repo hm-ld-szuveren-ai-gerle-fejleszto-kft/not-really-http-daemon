@@ -34,12 +34,15 @@
 #include <unistd.h>
 
 /*
- * chroot(2) is marked deprecated in the macOS headers and is therefore
- * hidden once _POSIX_C_SOURCE >= 200112L, but it is available and required
- * here. Linux and OpenBSD declare it unconditionally, so declare it
- * ourselves on Apple platforms.
+ * chroot(2) is not exposed by the C99 namespace on every platform: the macOS
+ * headers mark it deprecated and hide it once _POSIX_C_SOURCE >= 200112L, and
+ * OpenBSD's headers gate it behind a non-strict namespace as well. It is
+ * available and required here, so declare it ourselves wherever the system
+ * header may have hidden it. Linux declares it unconditionally, so the guard
+ * simply does not fire there.
  */
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__OpenBSD__) || defined(__NetBSD__) || \
+    defined(__FreeBSD__)
 extern int chroot(const char *path);
 #endif
 

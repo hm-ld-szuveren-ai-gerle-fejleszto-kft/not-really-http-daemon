@@ -215,6 +215,22 @@ char *html_escape(const char *s)
   return b.p; /* ownership transfers */
 }
 
+/*
+ * Hex digit value, or -1 when c is not a hex digit. Written as a helper
+ * rather than a nested "?:": mixing unsigned char arithmetic with a signed
+ * -1 fallback trips -Wsign-compare on GCC even though clang accepts it.
+ */
+static int hex_digit(unsigned int c)
+{
+  if (c >= '0' && c <= '9')
+    return (int)(c - '0');
+  if (c >= 'a' && c <= 'f')
+    return (int)(c - 'a') + 10;
+  if (c >= 'A' && c <= 'F')
+    return (int)(c - 'A') + 10;
+  return -1;
+}
+
 char *url_decode(const char *in, size_t *out_len)
 {
   size_t i, n, o = 0;
@@ -241,14 +257,9 @@ char *url_decode(const char *in, size_t *out_len)
       {
         unsigned int hi = (unsigned char)in[i + 1];
         unsigned int lo = (unsigned char)in[i + 2];
-        int dhi, dlo;
+        int dhi = hex_digit(hi);
+        int dlo = hex_digit(lo);
 
-        dhi = (hi >= '0' && hi <= '9') ? hi - '0'
-            : (hi >= 'a' && hi <= 'f') ? hi - 'a' + 10
-            : (hi >= 'A' && hi <= 'F') ? hi - 'A' + 10 : -1;
-        dlo = (lo >= '0' && lo <= '9') ? lo - '0'
-            : (lo >= 'a' && lo <= 'f') ? lo - 'a' + 10
-            : (lo >= 'A' && lo <= 'F') ? lo - 'A' + 10 : -1;
         if (dhi < 0 || dlo < 0) {
           free(out);
           return NULL; /* malformed %XX (Q92) */
