@@ -16,6 +16,17 @@ PORT="${NRHD_TEST_PORT:-18080}"
 ROOT="$(pwd)/build/_fixture"
 URL="http://127.0.0.1:${PORT}"
 
+# Sanitizer options: set explicitly so the test run is reproducible and does
+# not depend on the developer's ambient environment. On macOS arm64, ASan's
+# leak detector is not supported; leaks(1) is used for post-mortem detection
+# instead (see `make leaks`).
+if [ "$(uname)" = "Darwin" ]; then
+  export ASAN_OPTIONS="halt_on_error=1:abort_on_error=1:symbolize=1"
+else
+  export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1"
+fi
+export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0"
+
 pass=0
 fail=0
 skip=0
