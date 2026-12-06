@@ -304,14 +304,27 @@ static int arch_walk(int root_fd, const char *rel, const char *prefix,
     if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
       continue;
 
-    /* Build the root-relative child path. */
-    if (path[0] == '.' && path[1] == '\0')
-      snprintf(childrel, sizeof(childrel), "%s", de->d_name);
-    else
-      snprintf(childrel, sizeof(childrel), "%s/%s", path, de->d_name);
+    /*
+     * Build the root-relative and archive-relative child paths. Both are
+     * checked for truncation: a path longer than the buffer would otherwise
+     * be silently shortened into a name that does not exist, and GCC's
+     * -Wformat-truncation rejects the unchecked form under -Werror.
+     */
+    {
+      int n1, n2;
 
-    /* Build the archive-relative child path. */
-    snprintf(childprefix, sizeof(childprefix), "%s%s", prefix, de->d_name);
+      if (path[0] == '.' && path[1] == '\0')
+        n1 = snprintf(childrel, sizeof(childrel), "%s", de->d_name);
+      else
+        n1 = snprintf(childrel, sizeof(childrel), "%s/%s", path, de->d_name);
+      if (n1 < 0 || (size_t)n1 >= sizeof(childrel))
+        continue;
+
+      n2 = snprintf(childprefix, sizeof(childprefix), "%s%s",
+                    prefix, de->d_name);
+      if (n2 < 0 || (size_t)n2 >= sizeof(childprefix))
+        continue;
+    }
 
     /* Follow symlinks for classification; skip special files (Q144). */
     if (fstatat(dirfd(d), de->d_name, &st, 0) != 0)
