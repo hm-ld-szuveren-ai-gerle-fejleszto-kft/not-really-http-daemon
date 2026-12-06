@@ -1134,6 +1134,22 @@ int net_run(net_server_t *srv)
   }
 
   /*
+   * Apply the OpenBSD sandbox (pledge/unveil) after resources are open but
+   * before the accept loop. unveil() must be called before pledge(). Both
+   * are no-ops on non-OpenBSD platforms. pledge() is irreversible; it is
+   * called once at startup and SIGHUP reload does not re-pledge.
+   */
+  if (srv->cfg->sandbox.enabled) {
+    extern int nrhd_sandbox_apply(const cfg_t *cfg, const char *root);
+    if (nrhd_sandbox_apply(srv->cfg, srv->cfg->root) != 0) {
+      log_error("failed to apply sandbox; refusing to start");
+      free(pfds);
+      close(root_fd);
+      return -1;
+    }
+  }
+
+  /*
    * The accept loop. It watches every listener plus the self-pipe that
    * carries signal wakeups. Accepting is bounded by max_connections: past
    * that the connection is closed rather than queued, which is the
