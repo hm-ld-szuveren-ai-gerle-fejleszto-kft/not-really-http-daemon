@@ -260,7 +260,15 @@ release: $(REL_BIN)
 
 $(REL_BIN): $(REL_OBJ)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -o $@ $(REL_OBJ) $(LDFLAGS) $(HARDEN_LDFLAGS)
+	@# -Wno-unused-command-line-argument: the hardening link flags are probed
+	@# before use, but some are no-ops on particular targets (macOS ignores
+	@# -pie and links PIE by default). A no-op flag draws a warning, and
+	@# CFLAGS carries -Werror, which would turn that warning into a build
+	@# failure. The flag is genuinely supported by the toolchain; only its
+	@# effect on this target is nil, so downgrade just this warning.
+	$(CC) $(CFLAGS) -Wno-unused-command-line-argument \
+	       $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -o $@ $(REL_OBJ) \
+	       $(LDFLAGS) $(HARDEN_LDFLAGS)
 
 build/rel_%.o: src/%.c
 	@mkdir -p build

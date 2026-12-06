@@ -45,11 +45,17 @@ FAILURES=0
 # ---------------------------------------------------------------------------
 # Stack canary
 # ---------------------------------------------------------------------------
+# The canary symbol is not named the same everywhere. ELF/glibc uses
+# __stack_chk_fail; OpenBSD's toolchain has historically used
+# __stack_prot / stack_chk_fail variants without the leading double
+# underscore. Match any of them rather than assuming one spelling, and print
+# what was actually found so a miss is diagnosable instead of a bare FAIL.
 printf "%-22s " "Stack canary:"
-if nm "$BIN" 2>/dev/null | grep -q "__stack_chk_fail"; then
-    echo "PASS (__stack_chk_fail present)"
+CANARY_SYMS=$(nm "$BIN" 2>/dev/null | grep -oE "__?stack_chk_fail|__?stack_prot[a-z_]*|__?stack_chk_guard" | sort -u | tr '\n' ' ')
+if [ -n "$CANARY_SYMS" ]; then
+    echo "PASS ($CANARY_SYMS)"
 else
-    echo "FAIL (no __stack_chk_fail)"
+    echo "FAIL (no stack canary symbol found)"
     FAILURES=$((FAILURES + 1))
 fi
 
