@@ -85,7 +85,13 @@ typedef struct {
 static int entry_cmp(const ai_entry_t *a, const ai_entry_t *b,
                       const sort_ctx_t *ctx)
 {
-  int r;
+  /*
+   * Initialized rather than assigned by the switch below. GCC's
+   * -Wmaybe-uninitialized cannot prove ctx->key is always one of the handled
+   * values and rejects the unchecked form under -Werror; clang accepts it,
+   * so this only surfaced in CI.
+   */
+  int r = 0;
 
   /*
    * Synthetic "." / ".." entries (TB5) stay pinned to the top so the parent
