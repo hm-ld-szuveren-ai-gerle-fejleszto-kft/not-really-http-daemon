@@ -45,7 +45,8 @@ typedef struct http_req {
 
   /* Connection-management state. */
   int keep_alive;            /* computed per RFC 9112 §9.3 */
-  int body_len;              /* bytes of body available to skip */
+  long long body_len;       /* bytes of body available to skip; wide, since
+                             * a body may legitimately exceed INT_MAX */
 
   /* Socket peer, filled by the transport layer. */
   char peer[128];
