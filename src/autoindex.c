@@ -327,6 +327,14 @@ int ai_collect(int root_fd, const cfg_t *cfg, const char *rel,
     ctx.desc = (cfg->index.order && strcmp(cfg->index.order, "asc") == 0)
                ? 0 : 1;
 
+    /*
+     * Default before consulting the config. index.sort is always set by the
+     * loader, but a NULL there would leave ctx.key uninitialised for the
+     * comparator to read; GCC's -Wmaybe-uninitialized is right to object
+     * even though a loaded config cannot reach that path.
+     */
+    ctx.key = 2;   /* mtime, matching the schema default */
+
     if (cfg->index.sort) {
       if (strcmp(cfg->index.sort, "name") == 0)
         ctx.key = 0;
