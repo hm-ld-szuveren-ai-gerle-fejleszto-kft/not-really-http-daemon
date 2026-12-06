@@ -82,7 +82,11 @@ while [ $i -lt 40 ]; do
 done
 
 if [ "$UP" -ne 1 ]; then
-  printf 'note: server did not come up; network tests are skipped\n'
+  printf '\n============================================================\n'
+  printf 'ERROR: the server did not come up on port %s.\n' "$PORT"
+  printf 'The network assertions below are SKIPPED, not passed. A green\n'
+  printf 'result in this state means nothing was actually verified.\n'
+  printf '============================================================\n\n'
 fi
 
 cleanup() {
@@ -267,4 +271,14 @@ fi
 # ---------------------------------------------------------------------------
 
 printf '\n%d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+
+# A skipped network assertion is not a pass. Once the transport vertical
+# lands and the server serves, these all run for real and this stops firing.
+if [ "$UP" -ne 1 ] && [ "$skip" -gt 0 ]; then
+  printf '\nINCOMPLETE: %d network checks were skipped because the server\n' "$skip"
+  printf 'did not serve. Treating this as a failure so CI cannot report a\n'
+  printf 'false green.\n'
+  exit 1
+fi
+
 [ "$fail" -eq 0 ]
