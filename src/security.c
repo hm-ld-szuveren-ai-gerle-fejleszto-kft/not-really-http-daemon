@@ -349,11 +349,15 @@ int sec_open_root(const char *root)
  */
 static char *canon_path_of(int fd)
 {
-#if defined(__APPLE__) || defined(__linux__) || defined(__OpenBSD__) || \
-    defined(__FreeBSD__) || defined(__NetBSD__)
+/*
+ * fcntl(F_GETPATH) exists on macOS and the BSDs but NOT on Linux, so the
+ * guard must exclude it there; Linux resolves the path through
+ * /proc/self/fd instead. Including __linux__ here made the Linux CI job fail
+ * to compile.
+ */
+#if defined(__APPLE__) || defined(__OpenBSD__) || defined(__FreeBSD__) || \
+    defined(__NetBSD__)
   {
-    /* fcntl(F_GETPATH) is BSD/macOS; Linux has no equivalent, so fall
-     * through to /proc/self/fd. */
     char buf[PATH_MAX];
     if (fcntl(fd, F_GETPATH, buf) == 0) {
       buf[PATH_MAX - 1] = '\0';

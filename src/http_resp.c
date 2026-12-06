@@ -457,7 +457,14 @@ static int write_fd_body(int fd, const http_resp_t *r, int timeout_ms)
      * continues from the returned count.
      */
     {
-      ssize_t sent = sendfile(r->body_fd, fd, &off, want);
+      /*
+       * sendfile(2) on Linux takes an off_t* for the offset and updates it in
+       * place; passing a long long* is a type error that GCC rejects under
+       * -Werror even though clang tolerates it. Use a dedicated off_t and
+       * copy the result back.
+       */
+      off_t so = (off_t)off;
+      ssize_t sent = sendfile(r->body_fd, fd, &so, want);
       if (sent < 0) {
         if (errno == EINTR)
           continue;
@@ -465,6 +472,7 @@ static int write_fd_body(int fd, const http_resp_t *r, int timeout_ms)
       }
       if (sent == 0)
         break;
+      off += sent;
     }
 #else
     {
