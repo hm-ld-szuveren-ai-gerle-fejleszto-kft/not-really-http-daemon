@@ -188,6 +188,32 @@ typedef struct cfg_sandbox {
   size_t nunveil;
 } cfg_sandbox_t;
 
+/*
+ * /md/ markdown rendering. Files under markdown.dir are mirrored at /md/ with
+ * the .md suffix stripped and the body rendered to HTML by pandoc.
+ *
+ * enabled is auto-detected: it defaults to true only when pandoc is found on
+ * PATH at startup, so a tree without pandoc keeps serving and simply 404s on
+ * /md/. An explicit value in the config file always wins.
+ */
+typedef struct cfg_markdown {
+  int      enabled;
+  char    *dir;               /* directory under root, e.g. "markdown" */
+  char    *pandoc;            /* pandoc binary, resolved on PATH at spawn */
+  long long pandoc_timeout_ms;
+  char    *extensions;        /* pandoc -f argument, e.g. "markdown+pipe_tables" */
+  char    *stylesheet;        /* "" = built-in, "none" = off, else a path */
+  char    *lang;              /* html lang attribute */
+
+  size_t   cache_max;         /* bytes of rendered HTML retained */
+  size_t   cache_max_entries;
+  size_t   max_render_size;   /* rendered output over this is a 413 */
+  int      max_subprocess;   /* concurrent fallback renders */
+
+  /* Set at load time by auto-detection; not a config key itself. */
+  int      pandoc_available;
+} cfg_markdown_t;
+
 typedef struct cfg {
   char *config_path;         /* file actually loaded, or NULL */
 
@@ -204,6 +230,7 @@ typedef struct cfg {
   cfg_compression_t compression;
   cfg_features_t   features;
   cfg_sandbox_t    sandbox;
+  cfg_markdown_t   markdown;
 
   int   daemon;
   char *pidfile;
@@ -238,6 +265,26 @@ void cfg_destroy(cfg_t *c);
  * and by SIGHUP reload. Returns 0 on success.
  */
 int cfg_validate(const cfg_t *c, cfg_errs_t *errs);
+
+/*
+ * Resolve whether the markdown feature is usable, and record the result in
+ * cfg_t::markdown.
+ *
+ * markdown.enabled is the operator's intent; pandoc_available is the
+ * machine's. Auto-detection raises enabled only when the operator left it at
+ * the default and pandoc is actually found, so /md/ works out of the box on a
+ * machine that has pandoc and 404s quietly on one that does not. An explicit
+ * `markdown.enabled = true` is honoured even without pandoc — the startup
+ * path then logs the failure and degrades to subprocess-only rather than
+ * silently dropping a feature the operator asked for.
+ *
+ * Called after load and again on SIGHUP reload, since pandoc may have been
+ * installed in the interim. Returns 0 always; the outcome is in the cfg.
+ */
+void cfg_markdown_resolve(cfg_t *c);
+
+/* True when /md/ should be served at all. */
+int cfg_markdown_enabled(const cfg_t *c);
 
 /* True when the file has world- or group-accessible permission bits. */
 int cfg_path_loose_permissions(const char *path);

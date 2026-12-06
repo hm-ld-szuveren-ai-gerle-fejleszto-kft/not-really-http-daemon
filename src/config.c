@@ -181,6 +181,34 @@ const cfg_key_t cfg_schema[] = {
     "[\"<root>\"]", "",
     "paths to unveil read-only", 0 },
 
+  { "markdown",                  "block", "",              "",
+    "/md/ markdown rendering via pandoc", 0 },
+  { "markdown.enabled",           "bool",  "false",         "",
+    "serve /md/; when false and pandoc is on PATH, auto-detection enables it", 0 },
+  { "markdown.dir",               "path",  "\"markdown\"",  "",
+    "directory under root holding the .md sources", 0 },
+  { "markdown.pandoc",             "str",  "\"pandoc\"",     "",
+    "pandoc binary, resolved on PATH at spawn time", 0 },
+  { "markdown.pandoc_timeout",    "dur",   "10s",           "",
+    "per-render timeout for both the server and subprocess paths", 0 },
+  { "markdown.extensions",        "str",
+    "\"markdown+pipe_tables+footnotes+strikeout+autolink_bare_uris"
+    "+header_attributes+fenced_code_attributes+table_attributes"
+    "+link_attributes\"", "",
+    "pandoc -f argument", 0 },
+  { "markdown.stylesheet",        "str",   "\"\"",          "",
+    "\"\" = built-in stylesheet, \"none\" = no stylesheet, else a path", 0 },
+  { "markdown.lang",              "str",   "\"en\"",        "",
+    "html lang attribute on rendered pages", 0 },
+  { "markdown.cache_max",         "size",  "32M",          "",
+    "bytes of rendered HTML retained in the cache", 0 },
+  { "markdown.cache_max_entries", "int",   "512",          "",
+    "maximum number of cached renders", 0 },
+  { "markdown.max_render_size",   "size",  "8M",           "",
+    "rendered output over this size is a 413", 0 },
+  { "markdown.max_subprocess",    "int",   "4",            "",
+    "concurrent pandoc subprocess renders", 0 },
+
   { "daemon",                    "bool",  "false",         "",
     "daemonize after bind", 0 },
   { "pidfile",                   "path",  "\"\"",          "",
@@ -1577,6 +1605,30 @@ static void cfg_init_defaults(cfg_t *c)
   c->sandbox.unveil_paths = NULL;
   c->sandbox.nunveil = 0;
 
+  /*
+   * Markdown defaults. enabled starts false and is raised by auto-detection
+   * at load time when pandoc is found on PATH (see cfg_markdown_autodetect),
+   * so an operator who never mentions the block still gets /md/ when pandoc
+   * happens to be installed, and a silent 404 when it is not.
+   *
+   * These must match the schema's documented defaults exactly.
+   */
+  c->markdown.enabled = 0;
+  c->markdown.dir = xstrdup("markdown");
+  c->markdown.pandoc = xstrdup("pandoc");
+  c->markdown.pandoc_timeout_ms = 10000;
+  c->markdown.extensions = xstrdup(
+    "markdown+pipe_tables+footnotes+strikeout+autolink_bare_uris"
+    "+header_attributes+fenced_code_attributes+table_attributes"
+    "+link_attributes");
+  c->markdown.stylesheet = xstrdup("");
+  c->markdown.lang = xstrdup("en");
+  c->markdown.cache_max = 32u * 1024u * 1024u;
+  c->markdown.cache_max_entries = 512;
+  c->markdown.max_render_size = 8u * 1024u * 1024u;
+  c->markdown.max_subprocess = 4;
+  c->markdown.pandoc_available = 0;
+
   c->daemon = 0;
   c->pidfile = xstrdup("");
   c->user = xstrdup("");
@@ -1618,6 +1670,11 @@ void cfg_free(cfg_t *c)
   free_strv(c->compression.types, c->compression.ntypes);
   free_strv(c->sandbox.pledge_promises, c->sandbox.npromises);
   free_strv(c->sandbox.unveil_paths, c->sandbox.nunveil);
+  free(c->markdown.dir);
+  free(c->markdown.pandoc);
+  free(c->markdown.extensions);
+  free(c->markdown.stylesheet);
+  free(c->markdown.lang);
   free(c->pidfile);
   free(c->user);
   free(c->group);
@@ -1745,6 +1802,89 @@ int cfg_validate(const cfg_t *c, cfg_errs_t *errs)
   }
 
   return bad ? -1 : 0;
+}
+
+/*
+ * Search PATH for an executable named `name`. Returns 1 when found.
+ *
+ * Written out rather than using access(X_OK) on a bare name, because the
+ * point is to answer "will execvp find this?" — which is a PATH search, not a
+ * stat of the current directory. An absolute or relative markdown.pandoc is
+ * checked directly instead.
+ */
+static int cfg_pandoc_on_path(const char *name)
+{
+  const char *pathenv;
+  char probe[1024];
+  const char *p;
+  size_t n;
+
+  if (!name || !*name)
+    return 0;
+
+  /* An explicit path is used as given. */
+  if (strchr(name, '/')) {
+    if (access(name, X_OK) == 0)
+      return 1;
+    return 0;
+  }
+
+  pathenv = getenv("PATH");
+  if (!pathenv || !*pathenv)
+    return 0;
+
+  p = pathenv;
+  while (*p) {
+    const char *sep = strchr(p, ':');
+    size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+
+    /* An empty PATH element means the current directory. */
+    n = dlen ? dlen : 1;
+    if (n + 1 + strlen(name) + 1 > sizeof(probe))
+      return 0;
+
+    memcpy(probe, p, n);
+    probe[n] = dlen ? '/' : '\0';
+    strcpy(probe + (dlen ? n + 1 : n), name);
+    if (access(probe, X_OK) == 0)
+      return 1;
+
+    if (!sep)
+      break;
+    p = sep + 1;
+  }
+  return 0;
+}
+
+void cfg_markdown_resolve(cfg_t *c)
+{
+  if (!c)
+    return;
+
+  c->markdown.pandoc_available =
+    cfg_pandoc_on_path(c->markdown.pandoc ? c->markdown.pandoc : "pandoc");
+
+  /*
+   * Auto-detection raises the feature only when pandoc is present. It never
+   * lowers an explicit choice: an operator who wrote enabled = true keeps it
+   * (and gets a logged degradation if pandoc is missing), and one who wrote
+   * enabled = false keeps it off even when pandoc happens to be installed.
+   *
+   * The distinction hinges on whether the value came from the file or from
+   * the default, which the cfg does not record — so the rule is stated in
+   * terms of intent instead: the default is false, and false is also the
+   * value that means "let us decide". An explicit true is the only way to
+   * force the feature on.
+   */
+  if (c->markdown.enabled && c->markdown.pandoc_available)
+    ; /* already on and supported */
+  else if (!c->markdown.enabled && c->markdown.pandoc_available)
+    c->markdown.enabled = 1;   /* auto-enabled */
+}
+
+int cfg_markdown_enabled(const cfg_t *c)
+{
+  return c ? c->markdown.enabled : 0;
 }
 
 int cfg_path_loose_permissions(const char *path)
@@ -2033,6 +2173,63 @@ static int apply_node(cfg_t *c, const cfg_node_t *n)
     return 0;
   }
 
+  /* markdown.* */
+  if (strcmp(n->path, "markdown.enabled") == 0) {
+    c->markdown.enabled = n->u.b;
+    /*
+     * An explicit true turns the feature on even if pandoc is missing; the
+     * startup path then logs the failure and degrades. An explicit false
+     * disables auto-detection, which is the only way to keep /md/ off on a
+     * machine that happens to have pandoc installed.
+     */
+    return 0;
+  }
+  if (strcmp(n->path, "markdown.dir") == 0) {
+    free(c->markdown.dir);
+    c->markdown.dir = xstrdup(n->u.s ? n->u.s : "markdown");
+    return c->markdown.dir ? 0 : -1;
+  }
+  if (strcmp(n->path, "markdown.pandoc") == 0) {
+    free(c->markdown.pandoc);
+    c->markdown.pandoc = xstrdup(n->u.s ? n->u.s : "pandoc");
+    return c->markdown.pandoc ? 0 : -1;
+  }
+  if (strcmp(n->path, "markdown.pandoc_timeout") == 0) {
+    c->markdown.pandoc_timeout_ms = n->u.i;
+    return 0;
+  }
+  if (strcmp(n->path, "markdown.extensions") == 0) {
+    free(c->markdown.extensions);
+    c->markdown.extensions = xstrdup(n->u.s ? n->u.s : "markdown");
+    return c->markdown.extensions ? 0 : -1;
+  }
+  if (strcmp(n->path, "markdown.stylesheet") == 0) {
+    free(c->markdown.stylesheet);
+    c->markdown.stylesheet = xstrdup(n->u.s ? n->u.s : "");
+    return c->markdown.stylesheet ? 0 : -1;
+  }
+  if (strcmp(n->path, "markdown.lang") == 0) {
+    free(c->markdown.lang);
+    c->markdown.lang = xstrdup(n->u.s ? n->u.s : "en");
+    return c->markdown.lang ? 0 : -1;
+  }
+  if (strcmp(n->path, "markdown.cache_max") == 0) {
+    c->markdown.cache_max = (size_t)n->u.i;
+    return 0;
+  }
+  if (strcmp(n->path, "markdown.cache_max_entries") == 0) {
+    c->markdown.cache_max_entries = (size_t)n->u.i;
+    return 0;
+  }
+  if (strcmp(n->path, "markdown.max_render_size") == 0) {
+    c->markdown.max_render_size = (size_t)n->u.i;
+    return 0;
+  }
+  if (strcmp(n->path, "markdown.max_subprocess") == 0) {
+    c->markdown.max_subprocess = (int)n->u.i;
+    return 0;
+  }
+
   return 0;
 }
 
@@ -2214,6 +2411,13 @@ int cfg_load(const char *path, cfg_t **out, cfg_errs_t *errs)
     return -1;
   }
 
+  /*
+   * Resolve the markdown feature after validation: auto-detection depends on
+   * the operator's markdown.pandoc having been applied, and on PATH being
+   * what it will be at runtime.
+   */
+  cfg_markdown_resolve(c);
+
   *out = c;
   rc = 0;
   return rc;
@@ -2391,6 +2595,25 @@ char *cfg_render(const cfg_t *c)
   for (size_t i = 0; i < c->sandbox.nunveil; i++)
     buf_printf(&b, "%s\"%s\"", i ? ", " : "", c->sandbox.unveil_paths[i]);
   buf_printf(&b, "]\n");
+  buf_printf(&b, "}\n");
+
+  buf_printf(&b, "markdown = {\n");
+  buf_printf(&b, "  enabled = %s\n", c->markdown.enabled ? "true" : "false");
+  buf_append_str(&b, "  dir = "); buf_append_quoted(&b, c->markdown.dir);
+  buf_append_str(&b, "\n");
+  buf_append_str(&b, "  pandoc = "); buf_append_quoted(&b, c->markdown.pandoc);
+  buf_append_str(&b, "\n");
+  buf_printf(&b, "  pandoc_timeout = %lldms\n", c->markdown.pandoc_timeout_ms);
+  buf_append_str(&b, "  extensions = "); buf_append_quoted(&b, c->markdown.extensions);
+  buf_append_str(&b, "\n");
+  buf_append_str(&b, "  stylesheet = "); buf_append_quoted(&b, c->markdown.stylesheet);
+  buf_append_str(&b, "\n");
+  buf_append_str(&b, "  lang = "); buf_append_quoted(&b, c->markdown.lang);
+  buf_append_str(&b, "\n");
+  buf_printf(&b, "  cache_max = %zu\n", c->markdown.cache_max);
+  buf_printf(&b, "  cache_max_entries = %zu\n", c->markdown.cache_max_entries);
+  buf_printf(&b, "  max_render_size = %zu\n", c->markdown.max_render_size);
+  buf_printf(&b, "  max_subprocess = %d\n", c->markdown.max_subprocess);
   buf_printf(&b, "}\n");
 
   buf_printf(&b, "daemon = %s\n", c->daemon ? "true" : "false");

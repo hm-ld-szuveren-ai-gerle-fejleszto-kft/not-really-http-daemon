@@ -217,6 +217,13 @@ int main(int argc, char **argv)
         return 1;
       }
     }
+    /*
+     * Resolve the markdown feature on both paths. cfg_load() does this
+     * itself, but the no-config-file path goes straight to cfg_defaults(),
+     * and auto-detection has to happen there too or /md/ would stay off on a
+     * machine that has pandoc installed.
+     */
+    cfg_markdown_resolve(cfg);
   }
   free(config_path);
 
