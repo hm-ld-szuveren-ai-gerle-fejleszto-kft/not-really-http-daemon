@@ -1549,6 +1549,7 @@ void cfg_free(cfg_t *c)
 {
   if (!c)
     return;
+  free(c->config_path);
   free(c->root);
   free(c->headers.server);
   free(c->headers.via);
