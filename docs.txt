@@ -1,0 +1,501 @@
+================================================================================
+nrhd — static autoindex HTTP server
+Configuration and operations reference
+================================================================================
+
+nrhd is a small, single-process HTTP/1.1 server in C99 whose core idea is that
+it needs no index.html at all: every directory is autoindexed. It is built to
+run behind a reverse proxy (OpenBSD relayd) on loopback, terminating plain HTTP
+and treating X-Forwarded-* as logging data only, never as trusted input.
+
+  Language        C99, portable POSIX (macOS, Linux, OpenBSD)
+  Dependencies    zlib (the only one)
+  License         AGPL-3.0-or-later
+  Wire specs      RFC 9110 (Semantics), RFC 9111 (Caching), RFC 9112 (HTTP/1.1)
+
+This document is generated alongside `nrhd --help-config`, which prints the
+key/type/default table below.
+
+
+--------------------------------------------------------------------------------
+1. Overview
+--------------------------------------------------------------------------------
+
+A directory request never resolves to index.html. It always renders a listing.
+An explicit /index.html URL is treated as an ordinary file and is served as
+one; that is the only sense in which index.html is "served".
+
+Everything else — ranges, conditionals, compression, archives, health — is
+described in the sections below.
+
+
+--------------------------------------------------------------------------------
+2. Build and run
+--------------------------------------------------------------------------------
+
+  make                          builds build/nrhd
+  make check                    unit tests + curl-driven integration tests
+  make unit                     unit tests only
+  make integ                    integration tests only
+  make clean                    remove build/
+
+  ./build/nrhd --config examples/nrhd.conf --check     validate, do not bind
+  ./build/nrhd --dump-config                           print resolved config
+  ./build/nrhd --config examples/nrhd.conf             serve
+
+
+--------------------------------------------------------------------------------
+3. CLI flags
+--------------------------------------------------------------------------------
+
+Precedence: CLI overrides the config file, which overrides built-in defaults.
+
+  -c, --config PATH   config file. Searched: explicit --config (an error if
+                      the file is missing), else $HOME/.nrhd.conf (defaults
+                      are used if that is absent).
+      --bind ADDR     override the first listener's bind address
+      --port N        override the first listener's port
+  -d, --daemon        daemonize after bind
+      --pidfile PATH  write the pid file
+      --user NAME      drop to this user after bind
+      --group NAME     drop to this group after bind
+      --chroot PATH    chroot after opening the document root
+  -t, --check          load and validate the config, then exit 0/1. Never binds.
+      --dump-config    print the resolved config (defaults filled) and exit
+      --help-config    print every key, type and default
+      --log-stdout     force log.access and log.error to stdout
+  -V, --version        print the version and exit
+  -h, --help           usage
+
+A bare positional argument is also accepted as the config path, so
+`nrhd --check examples/nrhd.conf` works.
+
+Exit codes: 0 success, 1 configuration or runtime error, 2 usage error.
+
+
+--------------------------------------------------------------------------------
+4. Configuration language
+--------------------------------------------------------------------------------
+
+A hand-rolled HOCON-like grammar. No external dependencies.
+
+Grammar
+-------
+  - The file is an implicit root: a sequence of entries.
+  - Entry:  key = value   |   key = { block }   |   include = path
+  - key: lowercase letters, digits, '_' and '.'. Dotted namespacing is allowed
+    (index.sort). Uppercase is an error.
+  - '{' must be on the same line as "key =". Blocks may span lines; '}' on its
+    own line; indentation is ignored. Single-line blocks are valid.
+  - Entries are separated by a newline or a comma; a trailing separator is
+    optional.
+  - Arbitrary nesting. A block may mix scalars and sub-blocks. An empty block
+    "{ }" is an error.
+  - Comments: ';' to end of line, allowed inline after a value.
+  - Whitespace is strict: "key = value" requires a space on both sides of '='.
+    Indentation is allowed. Blank lines are fine.
+
+Values
+------
+  string    a bare token matching [A-Za-z0-9._/:@+-]+ (no space, no ';'),
+            else double-quoted with C escapes \n \t \\ \". Quotes are always
+            permitted.
+  int       decimal, 0x hex, 0-prefixed octal.
+  bool      true / false only.
+  size      binary units K/M/G/T, case-insensitive; a bare number is bytes.
+            Examples: 16K, 8M, 1G.
+  duration  ms/s/m/h; a bare number is seconds. Examples: 30s, 500ms, 2m, 1h.
+  list      bracketed: [ "a", "b" ]. Items are strings.
+  path      a string validated as a filesystem path.
+  enum      one of a fixed set per key.
+
+Environment variables
+----------------------
+  env.VAR is expanded anywhere — keys, block names, values and include paths.
+  There is no fallback: an unset env.VAR is a validation error.
+
+Includes
+--------
+  include = path
+  Glob-expanded and resolved relative to the *including* file's directory.
+  Recursive includes are detected; a cycle is an error.
+
+Errors
+------
+  All problems are collected and reported together, each as:
+
+      path:line:col: key 'x': reason
+
+  followed by the offending source line. Duplicate keys and unknown keys are
+  hard errors.
+
+Permissions
+-----------
+  A warning (not a failure) is logged if the config file is world- or
+  group-readable/writable.
+
+
+--------------------------------------------------------------------------------
+5. Configuration keys
+--------------------------------------------------------------------------------
+
+The full surface. Unknown keys are errors, so the parser must know exactly
+these. `--help-config` prints this same table generated from the schema.
+
+  KEY                              TYPE    DEFAULT
+  --------------------------------------------------------------------------
+  root                             path    REQUIRED
+    Document root directory. Every served path is resolved under it and
+    cannot escape it, however the request is encoded.
+
+  threads                         int     0
+    Worker threads. 0 = auto (CPU count clamped to 4..64).
+
+  listener.<name>                 block   (repeatable)
+    A named listener. Any number may be defined; each has its own name.
+
+    listener.bind                 str     "127.0.0.1"
+    listener.port                 int     1126
+    listener.ipv6                 bool    false      IPv6 is opt-in.
+    listener.unix                 path    ""         Mutually exclusive with
+                                                     bind/port.
+    listener.proxy_protocol       bool    false      Parse a relayd/HAProxy
+                                                     PROXY header on new
+                                                     connections, recovering
+                                                     the real client address
+                                                     before HTTP parsing.
+
+  limits                          block
+    limits.max_connections          int     1024
+    limits.backlog                  int     128
+    limits.max_request_line         size    16K
+    limits.max_header_bytes         size    32K
+    limits.read_timeout             dur     30s
+    limits.keepalive_timeout        dur     65s
+    limits.max_file_size            size    0        0 = unlimited
+
+  headers                         block
+    headers.server                 str     "nrhd/1.0.0"   "off" to omit
+    headers.via                    str     "1.1 nrhd"     "off" to omit
+    headers.cache_control          str     ""             "" = send none
+    headers.extra                  list    []             repeatable
+                                                          "Name: value"
+
+  index                           block
+    index.sort                     enum    "mtime"    name | size | mtime
+    index.order                   enum    "desc"     asc | desc
+    index.columns                 list    ["name","size","mtime"]
+    index.dirs_first              bool    true       directories before files
+    index.hidden                 bool    false      hide dotfiles from listings
+    index.show_dot_entries       bool    true       render "." and ".."
+    index.parent                 bool    true       render the parent link
+    index.breadcrumbs            bool    true       render breadcrumbs
+    index.human_sizes             bool    true       human-readable sizes
+    index.date_format            enum    "iso"      iso | rfc | relative
+    index.paginate               bool    false
+    index.page_size               int     1000
+    index.natural_sort           bool    true       file2 before file10
+    index.deny_hidden_patterns    list    [".git",".env",".ht*","*.key","*.pem"]
+
+  log                             block
+    log.level                    enum    "info"     debug | info | warn | error
+    log.access                   str     "stdout"   path | syslog | stdout
+    log.format                   enum    "combined" combined | common | json
+    log.error                    str     "stdout"
+    log.forwarded                list    ["X-Forwarded-For","X-Real-IP",
+                                          "X-Forwarded-Proto"]
+
+  mime                             block
+    mime.types                    path    ""         optional mime.types override
+
+  compression                     block
+    compression.enabled           bool    true
+    compression.precomputed       bool    true       serve sibling file.gz
+    compression.on_the_fly        bool    true       gzip via zlib
+    compression.max_onfly_size   size    8M         above this, uncompressed
+    compression.types             list    curated    text/*, application/json,
+                                                     application/javascript,
+                                                     application/xml,
+                                                     image/svg+xml
+
+  features                        block
+    features.healthz              bool    true       /healthz
+    features.tar_gz               bool    true       directory .tar.gz
+    features.zip                  bool    true       directory .zip
+
+  daemon                          bool    false
+  pidfile                         path    ""
+  user                            str     ""
+  group                           str     ""
+  chroot                          path    ""
+
+Note on dates: the wire Date and Last-Modified headers are always IMF-fixdate
+("Sun, 06 Nov 1994 08:49:37 GMT"), because RFC 9112 requires it for
+interoperability. index.date_format controls only the *listing display*.
+
+
+--------------------------------------------------------------------------------
+6. Request handling
+--------------------------------------------------------------------------------
+
+Methods
+-------
+  GET, HEAD, OPTIONS are accepted. Any other method returns 501. OPTIONS
+  returns 200 with "Allow: GET, HEAD, OPTIONS" and no body. 405 is defined in
+  the status table but does not fire for static resources.
+
+Routing
+-------
+  - A directory without a trailing slash is redirected with 301 to add one.
+  - A directory renders the autoindex, or an archive when ?archive= is given.
+  - A file is served normally.
+  - /healthz returns 200 when features.healthz.
+  - robots.txt is served if present, else 404. It is never synthesized.
+  - favicon.ico is served normally.
+
+Query parameters
+----------------
+  ?sort=name|size|mtime   override index.sort for this listing
+  ?order=asc|desc         override index.order for this listing
+  ?archive=targz|zip      directory archive (directory only)
+  Other parameters are ignored.
+
+Statuses implemented
+--------------------
+  200, 206, 301, 304, 400, 403, 404, 405, 408, 413, 414, 416, 418, 451,
+  500, 501, 503.
+
+  418 and 451 are defined. 451 is reserved for policy-blocked resources; 418
+  has no default trigger. 408 is returned on a read timeout. 413/414 on an
+  oversized request line or header block. 503 with Retry-After while draining.
+
+Error bodies are plain text with full headers.
+
+
+--------------------------------------------------------------------------------
+7. Caching, ranges and conditionals
+--------------------------------------------------------------------------------
+
+ETag
+----
+  A strong ETag derived from st_ino + st_mtim + st_size, formatted "<hex>".
+
+Last-Modified
+-------------
+  IMF-fixdate from st_mtim. A future mtime is served as-is.
+
+Conditionals (RFC 9110 section 13)
+----------------------------------
+  If-None-Match and If-Modified-Since are evaluated; on a match the server
+  returns 304 with no body.
+
+Range requests (RFC 9110 section 14)
+-------------------------------------
+  A single "bytes=start-end" returns 206 with Content-Range and the
+  Content-Length of the slice. An unsatisfiable range returns 416. Multiple or
+  multipart ranges are ignored and the full 200 is returned, which RFC 9110
+  section 14.2 permits.
+
+Keep-alive
+----------
+  On for HTTP/1.1. For HTTP/1.0 the connection closes unless
+  "Connection: keep-alive" is sent. "Connection: close" is always honored. The
+  idle timeout is limits.keepalive_timeout.
+
+Transfer encoding is never chunked: every response carries a Content-Length.
+
+
+--------------------------------------------------------------------------------
+8. Compression
+--------------------------------------------------------------------------------
+
+When Accept-Encoding includes gzip:
+
+  1. If a sibling file.gz exists and is at least as fresh as the original, it
+     is served with Content-Encoding: gzip (precomputed preferred).
+  2. Otherwise, if the MIME type is in the compressible set and the size is at
+     most compression.max_onfly_size, the body is gzipped on the fly via zlib.
+  3. Already-compressed types (images, zip, gz) are never re-compressed.
+  4. Above max_onfly_size with no .gz sibling, the body is served
+     uncompressed.
+
+Vary: Accept-Encoding is always emitted when compression is in play.
+
+
+--------------------------------------------------------------------------------
+9. Archives
+--------------------------------------------------------------------------------
+
+Directory archives are generated on demand and streamed, with no temp files.
+
+  GET /dir/?archive=targz    ->  application/gzip,  dir.tar.gz
+  GET /dir/?archive=zip      ->  application/zip,    dir.zip
+
+Because chunked transfer is disallowed, an archive is buffered in memory up to
+a cap and sent with a Content-Length. The cap is compression.max_onfly_size
+when set, else 64 MiB. Above the cap the server returns 413.
+
+Both features can be disabled with features.tar_gz / features.zip.
+
+
+--------------------------------------------------------------------------------
+10. Security notes
+--------------------------------------------------------------------------------
+
+Path resolution
+---------------
+  The document root is opened once at startup and kept as a descriptor, so
+  every resolution is anchored. Components are walked with openat-style calls,
+  so a symlinked component that escapes the root is rejected rather than
+  followed out.
+
+  - Percent-decoding happens before dot-segment removal, and a decoded "%2F"
+    participates in traversal safety.
+  - A NUL byte anywhere in the path is rejected with 400.
+  - Backslash is treated as a literal character, not a separator.
+  - A trailing dot is stripped per component.
+  - Case sensitivity follows the filesystem.
+
+Symlinks
+--------
+  Followed, but any target that resolves outside the root is rejected. ELOOP
+  returns 404.
+
+Denylist
+--------
+  A resolved path whose basename matches index.deny_hidden_patterns
+  (".git", ".env", ".ht*", "*.key", "*.pem" by default) returns 403 even when
+  requested directly, and is omitted from listings. Other hidden files are
+  served on a direct request but hidden from listings when index.hidden is
+  set. A "*" in a pattern never crosses a "/" boundary.
+
+Special files
+-------------
+  FIFOs, sockets, devices and other non-regular files are skipped in listings
+  and return 404 if requested.
+
+Permissions
+------------
+  An unreadable file returns 403. A missing file returns 404.
+
+Forwarded headers
+-----------------
+  X-Forwarded-For, X-Real-IP and X-Forwarded-Proto are logged for observability
+  only. They are never used for routing, access control, or the per-IP
+  connection cap, which is computed against the socket peer only. Request-rate
+  limiting is left to relayd.
+
+Request parsing
+---------------
+  The parser is smuggling-hardened: obs-fold is rejected, a duplicate Host is
+  rejected, an ambiguous Content-Length is rejected, and any Transfer-Encoding
+  on a request is rejected. Only origin-form request targets are accepted.
+
+Process
+-------
+  SIGPIPE is ignored globally and writes are checked for EPIPE. Privileges are
+  dropped after bind(), so a privileged port is already open. chroot happens
+  after the root descriptor is open.
+
+
+--------------------------------------------------------------------------------
+11. Signals
+--------------------------------------------------------------------------------
+
+  SIGTERM   graceful drain: stop accepting, finish in-flight requests, exit 0.
+            While draining, new requests get 503 with Retry-After.
+  SIGINT   immediate shutdown.
+  SIGHUP    reload the config. Reload-safe subtrees (log, index, mime,
+            compression) are swapped in and serving continues; if the new
+            config is invalid the errors are logged and the old config kept.
+            root, listener bind/port and threads require a restart, and a
+            notice listing what changed is logged.
+  SIGUSR1   reopen the log files.
+
+
+--------------------------------------------------------------------------------
+12. relayd
+--------------------------------------------------------------------------------
+
+nrhd terminates plain HTTP on loopback. Put relayd in front of it for TLS and
+public exposure. A minimal relayd.conf:
+
+    table <webhosts> {
+        route pass quick
+    }
+
+    http protocol "nrhd" {
+        match if header(host) == "files.example.com" {
+            forward to <webhosts>
+        }
+    }
+
+    pass health check "tcp" from 127.0.0.1 to 127.0.0.1:1126
+
+Then in /etc/hostapd or the relayd forward section, point the backend at
+127.0.0.1:1126. Because relayd sits in front, set
+
+    listener.main = {
+        bind = 127.0.0.1
+        port = 1126
+        proxy_protocol = true
+    }
+
+so the real client address is recovered from the PROXY header instead of every
+request appearing to come from the proxy.
+
+A systemd or rc.d unit is not provided; run nrhd under your service manager of
+choice, or use --daemon with --pidfile.
+
+
+--------------------------------------------------------------------------------
+13. Logging
+--------------------------------------------------------------------------------
+
+Destinations: a file path, "syslog", or "stdout"/"stderr". The default is
+stdout.
+
+Formats:
+  combined   the classic combined line, including the configured forwarded
+             headers (logged, never trusted)
+  common     client, identity, user, timestamp, request line, status, size
+  json       one JSON object per line
+
+Levels: debug, info, warn, error. Diagnostics below the configured level are
+suppressed.
+
+The access log records the socket peer, never the X-Forwarded-* value, as the
+client identity.
+
+
+--------------------------------------------------------------------------------
+14. NFC normalization
+--------------------------------------------------------------------------------
+
+Paths are UTF-8 NFC-normalized before resolution. The implementation performs
+composition for the common Latin-1 / Latin supplement ranges and passes
+everything else through byte-identical. This is a deliberate, documented
+contingency: a full Unicode NFC table was judged too large for a server of this
+scope. Filenames outside those ranges still work; they are simply not composed.
+
+
+--------------------------------------------------------------------------------
+15. Troubleshooting
+--------------------------------------------------------------------------------
+
+  "root is required"            set root = /path/to/documents
+  "unknown key 'x'"             check for a typo or an uppercase key
+  "key 'x' must be a block"     that key takes a { ... } block
+  "'=' must be surrounded by whitespace"   the grammar requires "key = value"
+  "duplicate key 'x'"           a key was defined twice
+  "empty block"                 a block must contain at least one entry
+  "environment variable 'env.X' is not set"   export X, or remove the reference
+  "recursive include of ..."    an include cycle; break it
+  port already in use           another process holds the port; check
+                                "lsof -i :1126"
+  403 on a dotfile              it matches index.deny_hidden_patterns
+  413 on an archive              the directory exceeds the in-memory archive
+                                cap; raise compression.max_onfly_size
+
+Run `nrhd --check your.conf` to validate a config without binding a port, and
+`nrhd --dump-config` to see the fully resolved configuration.
