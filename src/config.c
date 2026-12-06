@@ -769,6 +769,13 @@ static cfg_node_t *parse_scalar(parse_ctx_t *pc, lex_t *l, const char *key,
     if (coerce_value(schema, raw, &tmp, l->path, pc->errs) != 0) {
       pc->failed = 1;
       free(raw);
+      /*
+       * coerce_value() reports failure by returning -1, and every failure
+       * path returns before assigning to the node, so tmp holds nothing on
+       * error: tmp was zeroed above and no branch allocates before it can
+       * fail. Nothing to release here; the free of tmp.u.s that a reader
+       * might expect would alias the integer field on non-string types.
+       */
       cfg_node_free(n);
       return NULL;
     }
@@ -778,7 +785,19 @@ static cfg_node_t *parse_scalar(parse_ctx_t *pc, lex_t *l, const char *key,
     case CFG_SIZE:
     case CFG_DUR: n->u.i = tmp.u.i; break;
     default:
-      /* Strings keep the original text; ownership moves into the node. */
+      /*
+       * Strings keep the original text; ownership moves into the node.
+       * coerce_value() allocated its own copy into tmp.u.s for exactly
+       * these types, and the node keeps `raw` instead, so that copy has
+       * no other owner and would leak. Release it here.
+       *
+       * Only the string-typed cases may have set u.s: coerce_value()
+       * writes u.i for bool/int/size/duration, and u and i alias the same
+       * storage, so freeing u.s on those paths would hand an integer to
+       * free(). The switch already separates the two, so this branch is
+       * reached only when a string was allocated.
+       */
+      free(tmp.u.s);
       n->u.s = raw;
       raw = NULL;
       break;
