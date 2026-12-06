@@ -10,6 +10,8 @@
  * irreversible and called once at startup; SIGHUP reload does not re-pledge.
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#define _DARWIN_C_SOURCE
 
 #include <errno.h>
 #include <stdio.h>
@@ -22,6 +24,12 @@
 #ifdef __OpenBSD__
 #include <sys/resource.h>
 #include <unistd.h>
+/*
+ * OpenBSD's unveil() and pledge() are declared in unistd.h, but only when
+ * _DEFAULT_SOURCE (or _GNU_SOURCE) is defined. With strict C99 and just
+ * _POSIX_C_SOURCE, they are not declared, causing implicit-declaration
+ * errors. _DEFAULT_SOURCE is defined above to enable them.
+ */
 #else
 /* Stubs for non-OpenBSD platforms. Marked used to silence -Wunused-function
  * under -Werror; they are never called on these platforms. */
