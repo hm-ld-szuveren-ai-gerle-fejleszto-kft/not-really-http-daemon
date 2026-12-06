@@ -16,6 +16,7 @@
  * Copyright (C) 2026  HM LD Szuveren AI Gerle Fejleszto Kft.
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 
 #include <errno.h>
