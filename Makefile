@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 CC      ?= cc
-CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -Wpedantic -O2 -Iinclude
+CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -Wpedantic -O2 -Iinclude -Ithird_party
 
 # Pthreads: on macOS and with glibc 2.34+ libpthread is folded into libc and
 # -lpthread is a no-op, but OpenBSD (and older glibc) require it explicitly.
@@ -21,6 +21,54 @@ endif
 endif
 ifeq ($(LDFLAGS),)
 LDFLAGS ?= -lz
+endif
+
+# ---------------------------------------------------------------------------
+# libcurl (markdown rendering backend)
+#
+# The /md/ endpoint talks to `pandoc server` over loopback HTTP. libcurl is
+# used for that one request rather than hand-rolling a client, which keeps the
+# timeout, redirect, and error-handling semantics well-tested. It is detected
+# rather than assumed, so a tree without it still builds everything except the
+# markdown feature.
+#
+# NRHD_HAVE_CURL=0 forces the feature off; =1 forces it on (and fails the
+# build if libcurl is genuinely missing) for CI, where a silent skip would
+# hide a broken integration.
+# ---------------------------------------------------------------------------
+CURL_CFLAGS := $(shell curl-config --cflags 2>/dev/null)
+CURL_LIBS   := $(shell curl-config --libs 2>/dev/null)
+ifeq ($(CURL_LIBS),)
+CURL_LIBS := -lcurl
+endif
+
+# Probe by compiling a tiny program.
+#
+# The trap: a '#' inside $(shell ...) starts a make comment and truncates the
+# rest of the function call, yielding "unterminated call to function
+# `shell'". The probe source needs '#include', so the '#' is written as the
+# octal escape \043 and printf expands it. That keeps the source out of make's
+# comment syntax without any string surgery.
+curl_probe := $(shell printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' \
+                 > /tmp/nrhd_curl_probe.c 2>/dev/null; \
+                 $(CC) $(CURL_CFLAGS) -c /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
+                 && echo yes || echo no)
+
+ifeq ($(NRHD_HAVE_CURL),1)
+  ifneq ($(curl_probe),yes)
+    $(error NRHD_HAVE_CURL=1 but libcurl headers are not available)
+  endif
+  HAVE_CURL := 1
+else ifeq ($(NRHD_HAVE_CURL),0)
+  HAVE_CURL := 0
+else
+  HAVE_CURL := $(curl_probe)
+endif
+
+ifeq ($(HAVE_CURL),1)
+  CFLAGS  += $(CURL_CFLAGS)
+  LDFLAGS += $(CURL_LIBS)
+  NRHD_DEFINES := -DNRHD_HAVE_CURL=1
 endif
 
 # ---------------------------------------------------------------------------
@@ -187,18 +235,24 @@ OBJ        := $(SRC:src/%.c=build/%.o)
 TESTBIN    := build/unit
 INTEG      := tests/run.sh
 
+# Vendored third-party sources. cJSON is compiled from third_party/ so the
+# tree builds with no package manager; libcurl stays a system library because
+# it is large and every platform ships it.
+CJSON_SRC  := third_party/cJSON/cJSON.c
+CJSON_OBJ  := build/cJSON.o
+
 # Sanitizer build (default)
-SAN_OBJ     := $(SRC:src/%.c=build/san_%.o)
+SAN_OBJ     := $(SRC:src/%.c=build/san_%.o) $(CJSON_OBJ)
 SAN_BIN     := build/nrhd-san
 SAN_TESTBIN := build/unit-san
 
 # TSan build
-TSAN_OBJ     := $(SRC:src/%.c=build/tsan_%.o)
+TSAN_OBJ     := $(SRC:src/%.c=build/tsan_%.o) build/tsan_cJSON.o
 TSAN_BIN     := build/nrhd-tsan
 TSAN_TESTBIN := build/unit-tsan
 
 # Release build (hardened, no sanitizers)
-REL_OBJ     := $(SRC:src/%.c=build/rel_%.o)
+REL_OBJ     := $(SRC:src/%.c=build/rel_%.o) build/rel_cJSON.o
 REL_BIN     := build/nrhd-release
 REL_TESTBIN := build/unit-release
 
@@ -207,7 +261,7 @@ REL_TESTBIN := build/unit-release
 # the ASan runtime versions won't match (Apple clang vs brew llvm).
 FUZZ_SRC    := tests/fuzz/http_fuzz.c
 FUZZ_BIN   := build/fuzz-http
-FUZZ_OBJ   := $(SRC:src/%.c=build/fuzz_%.o)
+FUZZ_OBJ   := $(SRC:src/%.c=build/fuzz_%.o) build/fuzz_cJSON.o
 
 .PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec
 
@@ -220,6 +274,35 @@ all: $(BIN)
 $(BIN): $(SAN_OBJ)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -o $@ $(SAN_OBJ) $(LDFLAGS) $(SAN_LDFLAGS)
+
+# cJSON is vendored and compiled once per build mode. It cannot share a single
+# object across modes: an object compiled with -fsanitize=address carries an
+# __asan.module_ctor and references __asan_init, so linking it into a
+# sanitizer-free release binary fails with undefined __asan symbols. Each mode
+# therefore gets its own, compiled with that mode's flags.
+#
+# cJSON is NOT held to the project's -Werror / -Wpedantic policy: cJSON 1.7
+# uses sprintf(), which macOS marks deprecated, and -Werror would turn that
+# into a build failure for code we do not maintain. Warnings are still shown;
+# they just do not stop the build. This is the standard treatment for
+# vendored dependencies.
+CJSON_CFLAGS := -std=c99 -O2 -Iinclude -Ithird_party -Wno-deprecated-declarations
+
+$(CJSON_OBJ): $(CJSON_SRC) third_party/cJSON/cJSON.h
+	@mkdir -p build
+	$(CC) $(CJSON_CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -c $< -o $@
+
+build/rel_cJSON.o: $(CJSON_SRC) third_party/cJSON/cJSON.h
+	@mkdir -p build
+	$(CC) $(CJSON_CFLAGS) $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -c $< -o $@
+
+build/tsan_cJSON.o: $(CJSON_SRC) third_party/cJSON/cJSON.h
+	@mkdir -p build
+	$(CC) $(CJSON_CFLAGS) $(TSAN_CFLAGS) -c $< -o $@
+
+build/fuzz_cJSON.o: $(CJSON_SRC) third_party/cJSON/cJSON.h
+	@mkdir -p build
+	$(FUZZ_CC) $(CJSON_CFLAGS) $(FUZZ_CFLAGS) -c $< -o $@
 
 build/san_%.o: src/%.c
 	@mkdir -p build
