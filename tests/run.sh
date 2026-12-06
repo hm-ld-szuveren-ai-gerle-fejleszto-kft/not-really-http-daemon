@@ -12,7 +12,7 @@
 set -u
 
 BIN="${NRHD_BIN:-./build/nrhd}"
-PORT="${NRHD_TEST_PORT:-20099}"
+PORT="${NRHD_TEST_PORT:-18080}"
 ROOT="$(pwd)/build/_fixture"
 URL="http://127.0.0.1:${PORT}"
 
