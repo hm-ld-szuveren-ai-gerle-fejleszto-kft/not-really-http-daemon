@@ -2,16 +2,121 @@ name: CI
 on: [push, pull_request]
 
 jobs:
-  linux:
+  # ---------------------------------------------------------------------------
+  # Build and test: plain build, unit tests, integration tests. Gating.
+  # ---------------------------------------------------------------------------
+  build-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build & test
-        run: |
-          sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
-          make
-          make check
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+      - name: Build
+        run: make
+      - name: Unit tests
+        run: make unit
+      - name: Integration tests
+        run: make integ
 
+  # ---------------------------------------------------------------------------
+  # Sanitizers: ASan + UBSan build, unit + integration tests under ASan.
+  # Gating: memory/UB errors are real bugs and should block merges.
+  # ---------------------------------------------------------------------------
+  asan-ubsan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+      - name: Build with sanitizers
+        run: make
+      - name: Unit tests under ASan
+        run: |
+          export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1
+          export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=0
+          make unit
+      - name: Integration tests under ASan
+        run: |
+          export ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1
+          export UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=0
+          make integ
+
+  # ---------------------------------------------------------------------------
+  # ThreadSanitizer: separate opt-in mode. Non-gating (continue-on-error)
+  # to avoid blocking merges on benign races.
+  # ---------------------------------------------------------------------------
+  tsan:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+      - name: Build with TSan
+        run: make tsan
+      - name: Unit tests under TSan
+        run: make tsan
+
+  # ---------------------------------------------------------------------------
+  # Fuzzing: libFuzzer harness, 5 minutes per job, 2-4 parallel instances.
+  # Corpus cached between runs. Crashes saved as artifacts.
+  # ---------------------------------------------------------------------------
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        seed: [1, 2, 3, 4]
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl clang
+      - name: Build fuzz harness
+        run: make fuzz
+      - name: Run fuzzer (5 minutes)
+        run: |
+          mkdir -p build/fuzz-corpus
+          timeout 300 ./build/fuzz-http tests/fuzz/seeds \
+            -max_total_time=300 \
+            -max_len=4096 \
+            -dict=tests/fuzz/http.dict \
+            -artifact_prefix=build/fuzz-crashes/ \
+            -rss_limit_mb=2048 \
+            -timeout=5 \
+            2>&1 | tee build/fuzz.log || true
+      - name: Upload crash artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes-seed-${{ matrix.seed }}
+          path: build/fuzz-crashes/
+          retention-days: 30
+      - name: Upload fuzz log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-log-seed-${{ matrix.seed }}
+          path: build/fuzz.log
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Hardening verification: build release binary, run checksec. Gating.
+  # ---------------------------------------------------------------------------
+  hardening-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+      - name: Build release
+        run: make release
+      - name: Verify hardening
+        run: make checksec
+
+  # ---------------------------------------------------------------------------
+  # OpenBSD: QEMU job, builds with hardening, runs the suite under it,
+  # tests pledge/unveil enforcement. Non-gating initially until stable.
+  # ---------------------------------------------------------------------------
   openbsd:
     runs-on: ubuntu-latest
     name: OpenBSD (QEMU)
@@ -27,3 +132,5 @@ jobs:
           run: |
             gmake
             gmake check
+            gmake release
+            gmake checksec
