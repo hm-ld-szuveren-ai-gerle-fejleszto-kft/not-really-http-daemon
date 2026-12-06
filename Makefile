@@ -95,12 +95,22 @@ FORTIFY_CFLAGS := -D_FORTIFY_SOURCE=2
 # Probe: does the compiler accept a flag *under the same -Werror the real
 # build uses*? A flag that clang silently drops with a warning passes a
 # permissive probe but then fails the build, so the probe must be strict.
-try_flag = $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+#
+# The probe source deliberately contains a local array that is written to.
+# With a trivial `int main(void){return 0;}` there are no address-taken
+# locals, so -fstack-protector-strong emits no canary and clang can report
+# the flag as unused — a false negative that would drop real protection.
+# The array must be *used* as well as declared: a declared-but-unused local
+# trips -Wunused-variable under -Werror and would fail every probe.
+try_flag = $(shell printf 'int main(void){char b[64];b[0]=0;return b[0];}' \
+           > /tmp/nrhd_probe.c && \
            $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic $(1) \
            -c /tmp/nrhd_probe.c -o /dev/null 2>/dev/null && echo yes || echo no)
 
-# Stack protector
-HAVE_STACK_PROT := $(call try_flag,$(HARDEN_CFLAGS))
+# Each hardening CFLAG is probed and filtered individually. Probing them as a
+# group (as an earlier draft did) couples their fates: one unsupported flag
+# would silently drop the others along with it.
+HAVE_STACK_PROT := $(call try_flag,-fstack-protector-strong)
 ifeq ($(HAVE_STACK_PROT),no)
 HARDEN_CFLAGS := $(filter-out -fstack-protector-strong,$(HARDEN_CFLAGS))
 endif
@@ -241,6 +251,12 @@ $(TSAN_TESTBIN): $(filter-out build/tsan_main.o, $(TSAN_OBJ)) tests/unit.c inclu
 # ---------------------------------------------------------------------------
 
 release: $(REL_BIN)
+	@echo ""
+	@echo "hardening applied to this build:"
+	@echo "  CFLAGS : $(HARDEN_CFLAGS) $(FORTIFY_CFLAGS)"
+	@echo "  LDFLAGS: $(HARDEN_LDFLAGS)"
+	@echo "(run 'make checksec' to verify the resulting binary)"
+	@echo ""
 
 $(REL_BIN): $(REL_OBJ)
 	@mkdir -p build
