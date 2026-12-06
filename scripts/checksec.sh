@@ -72,7 +72,13 @@ if [ "$PLATFORM" = "openbsd" ]; then
                        | sort -u | tr '\n' ' ' )
     OBS_RANDOMDATA=0
     if command -v readelf >/dev/null 2>&1; then
-        OBS_RANDOMDATA=$(readelf -S "$BIN" 2>/dev/null | grep -c "openbsd.randomdata")
+        # `grep -c` exits 1 when the count is zero, which under `set -e`
+        # would abort the whole script. Capture the count without letting a
+        # zero match kill the run: `|| true` keeps the pipeline's output and
+        # neutralises the exit status.
+        OBS_RANDOMDATA=$(readelf -S "$BIN" 2>/dev/null \
+                         | grep -c "openbsd.randomdata" || true)
+        [ -n "$OBS_RANDOMDATA" ] || OBS_RANDOMDATA=0
     fi
     if [ -n "$OBS_CANARY_SYMS" ] || [ "${OBS_RANDOMDATA:-0}" -gt 0 ]; then
         printf '%-22s PASS (symbols=[%s] randomdata=%s)\n' \
