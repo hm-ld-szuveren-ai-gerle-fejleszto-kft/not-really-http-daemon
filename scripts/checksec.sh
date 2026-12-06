@@ -61,19 +61,25 @@ FAILURES=0
 #     you do not need to pass -fstack-protector-strong to get them.
 # So on OpenBSD the check looks for __stack_smash_handler / __guard_local
 # and for the .openbsd.randomdata section, not for __stack_chk_fail.
-printf "%-22s " "Stack canary:"
+#
+# Note on output formatting: the label and its result are printed by a single
+# printf with one newline, not by a label-only printf followed by a separate
+# echo. Under the QEMU/SSH log stream a label-only printf can be flushed and
+# interleaved with other output, which garbles the line and hides the result.
 if [ "$PLATFORM" = "openbsd" ]; then
     OBS_CANARY_SYMS=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
                        | grep -oE "__stack_smash_handler|__guard_local|__stack_chk_fail|__stack_chk_guard" \
                        | sort -u | tr '\n' ' ' )
-    OBS_RANDOMDATA=""
+    OBS_RANDOMDATA=0
     if command -v readelf >/dev/null 2>&1; then
         OBS_RANDOMDATA=$(readelf -S "$BIN" 2>/dev/null | grep -c "openbsd.randomdata")
     fi
     if [ -n "$OBS_CANARY_SYMS" ] || [ "${OBS_RANDOMDATA:-0}" -gt 0 ]; then
-        echo "PASS (${OBS_CANARY_SYMS:-symbols} randomdata=$OBS_RANDOMDATA)"
+        printf '%-22s PASS (symbols=[%s] randomdata=%s)\n' \
+            "Stack canary:" "${OBS_CANARY_SYMS:-none}" "${OBS_RANDOMDATA:-0}"
     else
-        echo "FAIL (no OpenBSD canary symbols or .openbsd.randomdata)"
+        printf '%-22s FAIL (no OpenBSD canary symbols or .openbsd.randomdata)\n' \
+            "Stack canary:"
         FAILURES=$((FAILURES + 1))
     fi
 else
@@ -81,13 +87,13 @@ else
     CANARY_SYMS=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
                    | grep -oE "$CANARY_RE" | sort -u | tr '\n' ' ' )
     if [ -n "$CANARY_SYMS" ]; then
-        echo "PASS ($CANARY_SYMS)"
+        printf '%-22s PASS (%s)\n' "Stack canary:" "$CANARY_SYMS"
     else
         RELATED=$( { nm "$BIN" 2>/dev/null; nm -D "$BIN" 2>/dev/null; } \
                   | grep -iE "stack|prot|chk" | head -5 | tr '\n' ' ' )
-        echo "FAIL (no stack canary symbol found)"
+        printf '%-22s FAIL (no stack canary symbol found)\n' "Stack canary:"
         if [ -n "$RELATED" ]; then
-            echo "                       (related symbols present: $RELATED)"
+            printf '%-22s (related symbols present: %s)\n' "" "$RELATED"
         fi
         FAILURES=$((FAILURES + 1))
     fi
@@ -100,11 +106,10 @@ fi
 # functions with compile-time-known sizes. Our code uses runtime sizes, so
 # the symbols may not appear even though FORTIFY_SOURCE is enabled. This is
 # a warning, not a failure, since it's not a reliable post-hoc indicator.
-printf "%-22s " "FORTIFY_SOURCE:"
 if nm "$BIN" 2>/dev/null | grep -qE "___[a-z_]+_chk"; then
-    echo "PASS (*_chk symbols present)"
+    printf '%-22s PASS (*_chk symbols present)\n' "FORTIFY_SOURCE:"
 else
-    echo "WARN (no *_chk symbols; may still be enabled)"
+    printf '%-22s WARN (no *_chk symbols; may still be enabled)\n' "FORTIFY_SOURCE:"
 fi
 
 # ---------------------------------------------------------------------------
@@ -112,38 +117,34 @@ fi
 # ---------------------------------------------------------------------------
 if [ "$PLATFORM" = "linux" ]; then
     # RELRO: check for GNU_RELRO program header
-    printf "%-22s " "RELRO:"
     if readelf -l "$BIN" 2>/dev/null | grep -q "GNU_RELRO"; then
-        echo "PASS (GNU_RELRO segment present)"
+        printf '%-22s PASS (GNU_RELRO segment present)\n' "RELRO:"
     else
-        echo "FAIL (no GNU_RELRO)"
+        printf '%-22s FAIL (no GNU_RELRO)\n' "RELRO:"
         FAILURES=$((FAILURES + 1))
     fi
 
     # BIND_NOW: check for DF_BIND_NOW or DT_FLAGS with BIND_NOW
-    printf "%-22s " "BIND_NOW:"
     if readelf -d "$BIN" 2>/dev/null | grep -qE "BIND_NOW|FLAGS"; then
-        echo "PASS (BIND_NOW or FLAGS present)"
+        printf '%-22s PASS (BIND_NOW or FLAGS present)\n' "BIND_NOW:"
     else
-        echo "FAIL (no BIND_NOW)"
+        printf '%-22s FAIL (no BIND_NOW)\n' "BIND_NOW:"
         FAILURES=$((FAILURES + 1))
     fi
 
     # NX: check for GNU_STACK with E (executable) flag absent
-    printf "%-22s " "NX (non-exec stack):"
     if readelf -l "$BIN" 2>/dev/null | grep "GNU_STACK" | grep -q "E"; then
-        echo "FAIL (stack is executable)"
+        printf '%-22s FAIL (stack is executable)\n' "NX (non-exec stack):"
         FAILURES=$((FAILURES + 1))
     else
-        echo "PASS (stack is non-executable)"
+        printf '%-22s PASS (stack is non-executable)\n' "NX (non-exec stack):"
     fi
 
     # PIE: check for ET_DYN (shared object / PIE executable)
-    printf "%-22s " "PIE:"
     if readelf -h "$BIN" 2>/dev/null | grep -q "Type:.*DYN"; then
-        echo "PASS (ET_DYN)"
+        printf '%-22s PASS (ET_DYN)\n' "PIE:"
     else
-        echo "FAIL (not ET_DYN)"
+        printf '%-22s FAIL (not ET_DYN)\n' "PIE:"
         FAILURES=$((FAILURES + 1))
     fi
 
@@ -163,33 +164,29 @@ elif [ "$PLATFORM" = "openbsd" ]; then
     # release build may not have all protections. Make these warnings, not
     # failures, since the platform support is uncertain.
     if command -v readelf >/dev/null 2>&1; then
-        printf "%-22s " "RELRO:"
         if readelf -l "$BIN" 2>/dev/null | grep -q "GNU_RELRO"; then
-            echo "PASS (GNU_RELRO segment present)"
+            printf '%-22s PASS (GNU_RELRO segment present)\n' "RELRO:"
         else
-            echo "WARN (no GNU_RELRO; may not be supported)"
+            printf '%-22s WARN (no GNU_RELRO; may not be supported)\n' "RELRO:"
         fi
 
-        printf "%-22s " "BIND_NOW:"
         if readelf -d "$BIN" 2>/dev/null | grep -qE "BIND_NOW|FLAGS"; then
-            echo "PASS (BIND_NOW or FLAGS present)"
+            printf '%-22s PASS (BIND_NOW or FLAGS present)\n' "BIND_NOW:"
         else
-            echo "WARN (no BIND_NOW; may not be supported)"
+            printf '%-22s WARN (no BIND_NOW; may not be supported)\n' "BIND_NOW:"
         fi
 
-        printf "%-22s " "NX (non-exec stack):"
         if readelf -l "$BIN" 2>/dev/null | grep "GNU_STACK" | grep -q "E"; then
-            echo "FAIL (stack is executable)"
+            printf '%-22s FAIL (stack is executable)\n' "NX (non-exec stack):"
             FAILURES=$((FAILURES + 1))
         else
-            echo "PASS (stack is non-executable)"
+            printf '%-22s PASS (stack is non-executable)\n' "NX (non-exec stack):"
         fi
 
-        printf "%-22s " "PIE:"
         if readelf -h "$BIN" 2>/dev/null | grep -q "Type:.*DYN"; then
-            echo "PASS (ET_DYN)"
+            printf '%-22s PASS (ET_DYN)\n' "PIE:"
         else
-            echo "WARN (not ET_DYN; may not be supported)"
+            printf '%-22s WARN (not ET_DYN; may not be supported)\n' "PIE:"
         fi
     else
         echo "RELRO:               SKIP (readelf not available)"
