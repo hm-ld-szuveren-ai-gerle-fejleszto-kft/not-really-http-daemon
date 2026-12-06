@@ -8,6 +8,8 @@
  * Copyright (C) 2026  HM LD Szuveren AI Gerle Fejleszto Kft.
  */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
+#define _BSD_SOURCE
 
 #include <stdio.h>
 #include <string.h>
@@ -16,6 +18,12 @@
 #include <unistd.h>
 
 #include <nrhd/config.h>
+#include <nrhd/http_req.h>
+#include <nrhd/http_resp.h>
+#include <nrhd/serve.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <nrhd/mime.h>
 #include <nrhd/util.h>
 
@@ -284,6 +292,93 @@ static void test_mime(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* serve.c: If-Modified-Since                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A regression test for a bug that survived review: the weekday parser
+ * required all three letters to be upper case, but an IMF-fixdate spells the
+ * weekday "Wed" — one capital, two lower case. Every If-Modified-Since was
+ * therefore rejected as unparseable and the server answered 200 instead of
+ * 304. The test drives serve_file() directly so the whole path is covered.
+ */
+static void test_if_modified_since(void)
+{
+  cfg_t *c = NULL;
+  struct stat st;
+  const char *dir = "build/_ims";
+  char path[256];
+  int fd;
+
+  if (cfg_defaults(&c) != 0)
+    return;
+  c->root = xstrdup(dir);
+
+  mkdir(dir, 0755);
+  snprintf(path, sizeof(path), "%s/f", dir);
+  fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd >= 0) {
+    if (write(fd, "x\n", 2) != 2) { /* ignore */ }
+    close(fd);
+  }
+  /* An old mtime makes "not modified since" trivially true. utimensat is
+   * used rather than utimes, which the macOS headers mark deprecated. */
+  {
+    struct timespec ts[2];
+    ts[0].tv_sec = 1577833200;  /* 2020-01-01T00:00:00Z */
+    ts[0].tv_nsec = 0;
+    ts[1] = ts[0];
+    if (utimensat(AT_FDCWD, path, ts, 0) != 0) { /* best effort */ }
+  }
+  if (stat(path, &st) != 0) {
+    cfg_destroy(c);
+    return;
+  }
+
+  {
+    struct { const char *ims; int want; } cases[] = {
+      { "Wed, 01 Jan 2020 00:00:00 GMT", 304 },  /* equals mtime */
+      { "Thu, 01 Jan 2021 00:00:00 GMT", 304 },  /* after mtime */
+      { "Wed, 01 Jan 2019 00:00:00 GMT", 200 },  /* before mtime */
+      { "not a date", 200 },                     /* ignored -> 200 */
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+      http_req_t req;
+      http_resp_t resp;
+      int rc;
+
+      memset(&req, 0, sizeof(req));
+      strcpy(req.method, "GET");
+      req.path = xstrdup("/f");
+      req.target = xstrdup("/f");
+      strcpy(req.version, "HTTP/1.1");
+      req.if_modified_since = cases[i].ims;
+      req.keep_alive = 0;
+      req.content_length = -1;
+
+      memset(&resp, 0, sizeof(resp));
+      fd = open(path, O_RDONLY);
+      rc = serve_file(-1, c, "f", fd, &st, &req, &resp);
+      (void)rc;
+      if (fd >= 0)
+        close(fd);
+
+      ok_int(resp.status, cases[i].want, "If-Modified-Since");
+
+      http_resp_free(&resp);
+      free((void *)req.path);
+      free((void *)req.target);
+    }
+  }
+
+  cfg_destroy(c);
+  unlink(path);
+  rmdir(dir);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -299,6 +394,7 @@ int main(void)
   test_glob();
   test_config();
   test_mime();
+  test_if_modified_since();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

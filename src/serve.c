@@ -69,14 +69,18 @@ extern time_t timegm(struct tm *tm);
  * carries a coarser timestamp where the platform cannot do better. The
  * inode and the size still disambiguate, so the ETag stays strong.
  */
+/*
+ * The previous guards tested `#if defined(st_mtim)`, but st_mtim is a struct
+ * member, never a macro, so every branch fell through to st_mtime. That
+ * happened to work on the platforms in use, but it is meaningless: a target
+ * exposing only st_mtim would have failed to compile, and the intent was
+ * never expressed. Select on the platform instead, which is what the field
+ * name actually tracks.
+ */
 static time_t stat_mtime_sec(const struct stat *st)
 {
-#if defined(st_mtim)
+#if defined(__linux__)
   return st->st_mtim.tv_sec;
-#elif defined(st_mtime)
-  return st->st_mtime;
-#elif defined(st_mtimespec)
-  return st->st_mtimespec.tv_sec;
 #else
   return st->st_mtime;
 #endif
@@ -84,10 +88,8 @@ static time_t stat_mtime_sec(const struct stat *st)
 
 static long stat_mtime_nsec(const struct stat *st)
 {
-#if defined(st_mtim)
+#if defined(__linux__)
   return (long)st->st_mtim.tv_nsec;
-#elif defined(st_mtimespec)
-  return (long)st->st_mtimespec.tv_nsec;
 #else
   (void)st;                        /* the platform keeps no sub-second part */
   return 0;
@@ -364,6 +366,36 @@ static int eval_if_none_match(const char *inm, const char *etag)
   return 0;
 }
 
+/* True when p starts with a three-letter weekday abbreviation.
+ * Case-insensitive: "Wed", "wed", "WED" all qualify. */
+static int is_weekday_prefix(const char *p)
+{
+  int i;
+
+  for (i = 0; i < 3; i++) {
+    char c = p[i];
+    if (c >= 'A' && c <= 'Z')
+      continue;
+    if (c >= 'a' && c <= 'z')
+      continue;
+    return 0;
+  }
+  return 1;
+}
+
+/* Count occurrences of c in s. */
+static size_t count_char(const char *s, int c)
+{
+  size_t n = 0;
+
+  if (!s)
+    return 0;
+  for (; *s; s++)
+    if (*s == (char)c)
+      n++;
+  return n;
+}
+
 /*
  * Evaluate If-Modified-Since against the resource's mtime.
  *
@@ -375,18 +407,20 @@ static int eval_if_none_match(const char *inm, const char *etag)
 static int eval_if_modified_since(const char *ims, time_t mtime)
 {
   struct tm tm;
-  char buf[64];
   time_t t;
   int saw_alpha = 0, saw_digit = 0, saw_comma = 0;
-  size_t n;
 
   if (!ims)
     return 0;
-  n = strlen(ims);
 
-  /* More than one member: ignore (RFC 9110 §13.1.3). */
-  if (memchr(ims, ',', n) != NULL)
-    return -1;
+  /*
+   * A single IMF-fixdate always contains a comma (the weekday separator), so
+   * "has a comma" is not the test for "more than one member". Count the
+   * commas instead: a well-formed date has exactly one, and anything with
+   * more is a list, which RFC 9110 §13.1.3 says to ignore.
+   */
+  if (count_char(ims, ',') > 1)
+        return -1;
 
   /* A valid IMF-fixdate has the shape "Www, Dd Mmm Yyyy Hh:Mm:Ss GMT".
    * Rather than reimplement the full grammar, re-render the candidate and
@@ -397,9 +431,13 @@ static int eval_if_modified_since(const char *ims, time_t mtime)
     while (*p == ' ' || *p == '\t')
       p++;
 
-    /* Weekday, if present. */
-    if (p[0] >= 'A' && p[0] <= 'Z' && p[1] >= 'A' && p[1] <= 'Z' &&
-        p[2] >= 'A' && p[2] <= 'Z') {
+    /*
+     * Weekday, if present. An IMF-fixdate spells it "Wed" — one capital and
+     * two lower-case letters — so the test must be case-insensitive. It
+     * previously required all three to be upper case, which no real date
+     * satisfies, so every If-Modified-Since was rejected as unparseable.
+     */
+    if (is_weekday_prefix(p)) {
       saw_alpha = 1;
       p += 3;
       if (*p == ',') {
@@ -416,6 +454,15 @@ static int eval_if_modified_since(const char *ims, time_t mtime)
       saw_comma = 1;
       p++;
     }
+
+    /*
+     * Skip the whitespace between the weekday separator and the day. Without
+     * this the day loop reads no digits at all (it sees a space), and the
+     * month lookup then runs against "01 Jan ..." instead of "Jan ...", so
+     * every valid IMF-fixdate was rejected.
+     */
+    while (*p == ' ' || *p == '\t')
+      p++;
 
     /* Day, then month name, then year, then time. */
     {
@@ -505,7 +552,6 @@ static int eval_if_modified_since(const char *ims, time_t mtime)
 
       (void)saw_alpha;
       (void)saw_comma;
-      (void)buf;
 
       /* Condition true when the resource is not newer than the client's
        * date (RFC 9110 §13.1.3 step 1). */
