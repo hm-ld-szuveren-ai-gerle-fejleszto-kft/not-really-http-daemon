@@ -34,7 +34,6 @@ static FILE *log_access_fp = NULL;   /* NULL => stdout */
 static FILE *log_error_fp = NULL;    /* NULL => stderr */
 static char log_access_path[1024];
 static char log_error_path[1024];
-static int log_inited = 0;
 static const cfg_t *log_cfg = NULL;   /* retained for log_access formatting */
 
 /* ------------------------------------------------------------------ */
@@ -132,7 +131,6 @@ int log_init(const cfg_t *c)
     log_error_fp = stderr;
   }
 
-  log_inited = 1;
   pthread_mutex_unlock(&log_mx);
   return 0;
 }
@@ -149,7 +147,6 @@ void log_shutdown(void)
   log_access_fp = NULL;
   log_error_fp = NULL;
   log_use_syslog = 0;
-  log_inited = 0;
   pthread_mutex_unlock(&log_mx);
 }
 
