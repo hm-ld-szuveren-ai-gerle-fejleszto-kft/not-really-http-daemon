@@ -1368,6 +1368,8 @@ static int parse_one(parse_ctx_t *pc, const char *path, cfg_node_t *root,
     }
 
     /* Merge whatever remains into the destination block. */
+    size_t merged = 0;
+
     if (rc == 0) {
       for (i = 0; i < tmp->u.block.nkids; i++) {
         if (node_add_child(root, tmp->u.block.kids[i]) != 0) {
@@ -1375,19 +1377,33 @@ static int parse_one(parse_ctx_t *pc, const char *path, cfg_node_t *root,
           rc = -1;
           break;
         }
+        /*
+         * This child now belongs to `root`. Record how far the transfer got
+         * so the cleanup below frees only the children that were NOT
+         * handed over. Freeing from index 0 after a partial transfer would
+         * free the already-transferred children a second time.
+         */
+        merged = i + 1;
       }
     }
 
-    if (rc != 0) {
-      /* Ownership of merged children transferred; free only the rest. */
-      for (i = 0; i < tmp->u.block.nkids; i++)
-        cfg_node_free(tmp->u.block.kids[i]);
-      free(tmp->u.block.kids);
-      free(tmp);
-    } else {
-      free(tmp->u.block.kids);
-      free(tmp);
-    }
+    /*
+     * Children before `merged` are owned by `root` and will be freed with
+     * it; children from `merged` onward are still ours.
+     */
+    for (i = merged; i < tmp->u.block.nkids; i++)
+      cfg_node_free(tmp->u.block.kids[i]);
+
+    /*
+     * tmp itself is a node, so release its name/path through the node
+     * destructor rather than a bare free(): node_new() strdup'd them and a
+     * plain free() would leak both. The kids array is ours either way.
+     */
+    free(tmp->u.block.kids);
+    free(tmp->name);
+    free(tmp->path);
+    free(tmp->scope);
+    free(tmp);
   }
 
   free(dir);

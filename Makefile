@@ -149,11 +149,25 @@ RELRO_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
 NOW_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
               $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,now 2>/dev/null \
               && echo -Wl,-z,now || echo)
-PIE_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
-              $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -pie 2>/dev/null \
+PIE_FLAG := $(shell echo 'int main(void){char b[8];b[0]=0;return b[0];}' > /tmp/nrhd_probe.c && \
+              $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic -o /dev/null /tmp/nrhd_probe.c -pie 2>/dev/null \
               && echo -pie || echo)
 
 HARDEN_LDFLAGS := $(RELRO_FLAG) $(NOW_FLAG) $(PIE_FLAG) -fPIE
+
+#
+# -fPIE must be a *compile* flag, not merely a link flag. Compiling the
+# objects without it and then linking with -pie makes the linker reject them:
+#   "relocation R_X86_64_32 against `.rodata' can not be used when making a
+#    PIE object; recompile with -fPIE"
+# That is exactly what broke the release build on Linux. Append the position-
+# independent compile flag whenever the linker will produce a PIE, so object
+# code and link mode agree. On targets where -pie is a no-op this is still
+# correct: -fPIE yields position-independent code either way.
+#
+ifeq ($(PIE_FLAG),-pie)
+HARDEN_CFLAGS += -fPIE
+endif
 
 # ---------------------------------------------------------------------------
 # Build targets
