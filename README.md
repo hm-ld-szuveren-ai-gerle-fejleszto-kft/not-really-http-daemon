@@ -20,6 +20,12 @@ make check      # unit tests + curl-driven integration tests
 make clean
 ```
 
+On OpenBSD the base `make` is BSD make; the `Makefile` wrapper detects this
+and forwards to `gmake` (`pkg_add gmake`). If `gmake` is not installed the
+wrapper prints an actionable message instead of parse errors. GNU make
+prefers `GNUmakefile` and never reads the wrapper, so `gmake` works
+unchanged on every platform.
+
 ## Quick start
 
 ```sh
