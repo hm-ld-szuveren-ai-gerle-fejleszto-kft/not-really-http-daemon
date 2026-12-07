@@ -1,0 +1,2 @@
+root = 2
+listener.p = { bind = 32 port = 98080 

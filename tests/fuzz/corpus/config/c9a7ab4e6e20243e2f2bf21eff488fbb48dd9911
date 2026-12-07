@@ -1,0 +1,3 @@
+root = /
+listener = {unix =  4}
+listener.tp = {bind = -}

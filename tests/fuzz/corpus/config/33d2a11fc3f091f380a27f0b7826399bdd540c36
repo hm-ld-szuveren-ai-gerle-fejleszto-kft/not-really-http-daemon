@@ -1,0 +1,2 @@
+root = /
+listener = {unix = 4}listener.ht = { bind = -}listener.t = { bind  = 5t

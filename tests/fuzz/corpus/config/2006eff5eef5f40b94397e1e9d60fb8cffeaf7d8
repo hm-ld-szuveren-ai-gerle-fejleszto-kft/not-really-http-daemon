@@ -1,0 +1,2 @@
+root = /
+listener = {unix = 5}listener.p = {bind = -

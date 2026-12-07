@@ -53,12 +53,19 @@ endif
 # The second attempt adds /usr/local/include: OpenBSD's ports tree installs
 # libcurl headers there and the base clang does not search that directory by
 # default, so a plain probe fails even though the library is present.
+#
+# The probe must test LINKING, not just compiling. Compiling proves the header
+# was found; linking proves -lcurl resolves. On OpenBSD the curl package ships
+# libcurl.so.26.37 with no libcurl.so symlink, so a compile-only probe reports
+# "yes" and the build then fails at link time with "unable to find library
+# -lcurl". Testing the link catches that and correctly falls back to the
+# subprocess renderer instead of producing a binary that will not build.
 curl_probe := $(shell printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' \
                  > /tmp/nrhd_curl_probe.c 2>/dev/null; \
-                 $(CC) $(CURL_CFLAGS) -c /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
+                 $(CC) $(CURL_CFLAGS) $(CURL_LIBS) /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
                  && echo yes \
                  || { $(CC) $(CURL_CFLAGS) -I/usr/local/include \
-                       -c /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
+                       -L/usr/local/lib -lcurl /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
                       && echo yes || echo no; })
 
 ifeq ($(NRHD_HAVE_CURL),1)
