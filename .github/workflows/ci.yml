@@ -193,3 +193,13 @@ jobs:
             command -v pandoc && pandoc --version | head -1 || echo 'pandoc: absent'
             ls /usr/local/include/curl/curl.h /usr/include/curl/curl.h 2>/dev/null || echo 'curl headers: not found'
             pkg_info -Q curl 2>/dev/null | head -2 || true
+            # The libcurl probe decides whether /md/ uses pandoc-server or the
+            # subprocess fallback. Show exactly what it sees, because a probe
+            # that says "no" while the headers are present is the bug.
+            echo '--- curl probe ---'
+            command -v curl-config && curl-config --cflags && curl-config --libs || echo 'curl-config: absent'
+            ls -la /usr/local/lib/libcurl.* /usr/lib/libcurl.* 2>/dev/null || echo 'libcurl: not found'
+            printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' > /tmp/probe.c
+            cc -c /tmp/probe.c -o /dev/null 2>&1 && echo 'probe plain: OK' || echo 'probe plain: FAIL'
+            cc -I/usr/local/include -c /tmp/probe.c -o /dev/null 2>&1 && echo 'probe -I/usr/local/include: OK' || echo 'probe -I/usr/local/include: FAIL'
+            cc -I/usr/local/include /tmp/probe.c -lcurl -o /tmp/probe.bin 2>&1 && echo 'probe link: OK' || echo 'probe link: FAIL'
