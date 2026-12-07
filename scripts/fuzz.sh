@@ -26,6 +26,15 @@ mkdir -p "$TMPDIR"
 
 COMMON_FLAGS="-max_len=65536 -rss_limit_mb=2048 -timeout=10 -artifact_prefix="
 
+# Does the harness binary carry a libFuzzer engine? A libFuzzer build accepts
+# -help=1 and prints its flag list; the standalone driver (built on toolchains
+# without -fsanitize=fuzzer, e.g. OpenBSD's base clang) rejects unknown flags
+# and prints its own usage instead. Probing this way keeps the script honest
+# across platforms without hard-coding an OS name.
+has_libfuzzer() {
+  "$1" -help=1 >/dev/null 2>&1
+}
+
 run_target() {
   name="$1"
   bin="build/fuzz-$name"
@@ -48,6 +57,24 @@ run_target() {
   mkdir -p "$corpus" "$crashes"
 
   printf '\n=== fuzz-%s: %ss, corpus %s ===\n' "$name" "$SECS" "$corpus"
+
+  # Without libFuzzer there is no mutation engine in the harness, so drive it
+  # with the corpus fuzzer instead. Same corpus, same dictionary, same crash
+  # directory; only the engine differs.
+  if ! has_libfuzzer "$bin"; then
+    if [ ! -x build/corpus-fuzz ]; then
+      printf '%s: no libFuzzer and build/corpus-fuzz missing; run "make fuzz" first\n' "$name" >&2
+      return 1
+    fi
+    build/corpus-fuzz "$bin" "$corpus" "$dict" "$SECS"
+    rc=$?
+    if [ $rc -ne 0 ]; then
+      printf '%s: CRASHER FOUND; see %s/\n' "$name" "$crashes"
+    else
+      printf '%s: clean run\n' "$name"
+    fi
+    return $rc
+  fi
 
   # The corpus directory is both the seed corpus and the work directory:
   # libFuzzer minimises and adds to it in place, which is what makes the

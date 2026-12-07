@@ -149,8 +149,77 @@ FUZZ_CC := $(shell \
 	else \
 		echo $(CC); \
 	fi)
-FUZZ_CFLAGS  := -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer -g
-FUZZ_LDFLAGS := -fsanitize=fuzzer,address,undefined
+
+# ---------------------------------------------------------------------------
+# Fuzz sanitizer probes
+#
+# Which -fsanitize= components a toolchain accepts varies wildly, and the
+# combination that used to be hard-coded (fuzzer,address,undefined) is not
+# available on every target:
+#
+#   - OpenBSD's base clang rejects every -fsanitize= component, including
+#     -fsanitize=fuzzer, so the old line made `make fuzz` fail outright
+#     instead of degrading.
+#   - Apple clang has no libFuzzer runtime.
+#   - Older GCC has no -fsanitize=fuzzer at all.
+#
+# So each component is probed independently and the flag set is assembled from
+# only what the compiler actually accepts. A component that is missing is
+# dropped, not fatal: a target built without ASan still finds crashes, it just
+# reports them as signals instead of sanitizer diagnostics.
+#
+# The probes LINK rather than compile, because -fsanitize=fuzzer is accepted
+# at compile time by some toolchains and rejected at link time by others.
+# ---------------------------------------------------------------------------
+try_fuzz_flag = $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}' \
+           > /tmp/nrhd_fuzzprobe.c && \
+           $(FUZZ_CC) $(1) /tmp/nrhd_fuzzprobe.c -o /dev/null \
+           2>/dev/null && echo yes || echo no)
+
+FUZZ_HAVE_FUZZER := $(call try_fuzz_flag,-fsanitize=fuzzer)
+FUZZ_HAVE_ASAN   := $(call try_fuzz_flag,-fsanitize=address)
+FUZZ_HAVE_UBSAN  := $(call try_fuzz_flag,-fsanitize=undefined)
+
+# Assemble the sanitizer list from the components that survived the probes.
+FUZZ_SANITIZERS :=
+ifneq ($(FUZZ_HAVE_FUZZER),yes)
+FUZZ_HAVE_FUZZER := 0
+endif
+ifneq ($(FUZZ_HAVE_ASAN),yes)
+FUZZ_HAVE_ASAN := 0
+endif
+ifneq ($(FUZZ_HAVE_UBSAN),yes)
+FUZZ_HAVE_UBSAN := 0
+endif
+ifeq ($(FUZZ_HAVE_ASAN),1)
+FUZZ_SANITIZERS += address
+endif
+ifeq ($(FUZZ_HAVE_UBSAN),1)
+FUZZ_SANITIZERS += undefined
+endif
+
+# libFuzzer drives the harness itself. Without it there is no mutation engine,
+# so the harnesses link against tests/fuzz/fuzz_driver.c instead: a small
+# main() that reads one file and calls the same LLVMFuzzerTestOneInput(). The
+# harness logic is unchanged either way, so a target built this way still
+# finds crashes — it just cannot steer the mutation, and scripts/fuzz.sh
+# drives it from the committed corpus.
+ifeq ($(FUZZ_HAVE_FUZZER),1)
+FUZZ_DRIVER :=
+FUZZ_SANITIZERS += fuzzer
+else
+FUZZ_DRIVER := tests/fuzz/fuzz_driver.c
+endif
+
+# Join the surviving components into one -fsanitize= list, or leave it empty
+# when the toolchain accepts none of them.
+ifeq ($(FUZZ_SANITIZERS),)
+FUZZ_CFLAGS  := -fno-omit-frame-pointer -g
+FUZZ_LDFLAGS :=
+else
+FUZZ_CFLAGS  := -fsanitize=$(FUZZ_SANITIZERS) -fno-omit-frame-pointer -g
+FUZZ_LDFLAGS := -fsanitize=$(FUZZ_SANITIZERS)
+endif
 
 # ---------------------------------------------------------------------------
 # Hardening flags (release build)
@@ -300,7 +369,14 @@ FUZZ_CFG_BIN := build/fuzz-config
 FUZZ_UTIL_SRC := tests/fuzz/util_fuzz.c
 FUZZ_UTIL_BIN := build/fuzz-util
 
-.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec
+# Corpus-driven mutation fuzzer. Built only when the toolchain has no
+# libFuzzer (FUZZ_DRIVER is set), because with libFuzzer present the harness
+# binaries already carry their own mutation engine and this one would be
+# redundant. See tests/fuzz/corpus_fuzz.c.
+CORPUS_FUZZ_SRC := tests/fuzz/corpus_fuzz.c
+CORPUS_FUZZ_BIN := build/corpus-fuzz
+
+.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec corpus-fuzz
 
 all: $(BIN)
 
@@ -420,23 +496,34 @@ build/rel_%.o: src/%.c
 # Fuzz build
 # ---------------------------------------------------------------------------
 
-fuzz: $(FUZZ_BIN) $(FUZZ_CFG_BIN) $(FUZZ_UTIL_BIN)
+fuzz: $(FUZZ_BIN) $(FUZZ_CFG_BIN) $(FUZZ_UTIL_BIN) $(CORPUS_FUZZ_BIN)
 
-$(FUZZ_BIN): $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
+$(FUZZ_BIN): $(FUZZ_SRC) $(FUZZ_DRIVER) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
-	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_SRC) $(FUZZ_DRIVER) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
 
-$(FUZZ_CFG_BIN): $(FUZZ_CFG_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
+$(FUZZ_CFG_BIN): $(FUZZ_CFG_SRC) $(FUZZ_DRIVER) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
-	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_CFG_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_CFG_SRC) $(FUZZ_DRIVER) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
 
-$(FUZZ_UTIL_BIN): $(FUZZ_UTIL_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
+$(FUZZ_UTIL_BIN): $(FUZZ_UTIL_SRC) $(FUZZ_DRIVER) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
-	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_UTIL_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_UTIL_SRC) $(FUZZ_DRIVER) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
 
 build/fuzz_%.o: src/%.c
 	@mkdir -p build
 	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -c $< -o $@
+
+# The corpus fuzzer is a plain host tool: it drives the harness binaries, so it
+# is compiled with the base compiler and no sanitizer flags. It is only built
+# when the toolchain lacks libFuzzer; with libFuzzer present the harnesses
+# carry their own engine and this target is a no-op.
+corpus-fuzz: $(CORPUS_FUZZ_BIN)
+
+$(CORPUS_FUZZ_BIN): $(CORPUS_FUZZ_SRC)
+	@mkdir -p build
+	$(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic -O2 \
+	       -o $@ $(CORPUS_FUZZ_SRC)
 
 # ---------------------------------------------------------------------------
 # Leak detection
