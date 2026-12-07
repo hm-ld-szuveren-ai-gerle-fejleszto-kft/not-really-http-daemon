@@ -466,6 +466,32 @@ static int write_fd_body(int body_fd, int fd, const http_resp_t *r,
   if (body_fd < 0)
     return -1;
 
+  /*
+   * Position the descriptor at the start of the range before reading.
+   *
+   * The Linux path below hands the offset to sendfile(), which seeks for
+   * it, so the bug never showed there. Every other platform reads with
+   * read() from wherever the descriptor happens to be — and the router
+   * opens it fresh at 0 — so a Range request silently returned the first
+   * bytes of the file instead of the requested slice. Observed on OpenBSD:
+   * "Range: bytes=5-9" on "ABCDEFGHIJ" returned "ABCDE".
+   *
+   * Seeking unconditionally is correct on every path: a zero offset is a
+   * no-op move for a descriptor that is already at 0, and it makes the
+   * read/write loop independent of how the descriptor was opened.
+   */
+  if (off > 0) {
+    if (lseek(body_fd, (off_t)off, SEEK_SET) < 0) {
+      if (errno == EINTR) {
+        /* Retry once; a second failure is real. */
+        if (lseek(body_fd, (off_t)off, SEEK_SET) < 0)
+          return -1;
+      } else {
+        return -1;
+      }
+    }
+  }
+
   if (timeout_ms > 0) {
     if (clock_gettime(CLOCK_MONOTONIC, &deadline) == 0) {
       deadline.tv_sec += (time_t)(timeout_ms / 1000);

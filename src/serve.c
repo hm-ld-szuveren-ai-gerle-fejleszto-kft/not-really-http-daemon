@@ -583,6 +583,17 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
   buf_t gz_buf;
   int use_gz_buf = 0;
 
+  /*
+   * Initialise the gzip buffer up front. buf_free() at the end of this
+   * function runs on every path that reaches it, and an uninitialised buf_t
+   * holds stack garbage in .p — freeing that is a bogus-pointer abort. The
+   * compress-and-attach block below only buf_init()s it when on-the-fly gzip
+   * actually runs, so a request that is never compressed (no
+   * Accept-Encoding, an already-compressed type, a file over the cap) would
+   * otherwise free whatever happened to be on the stack.
+   */
+  buf_init(&gz_buf);
+
   if (!cfg || !st || !req || !resp)
     return -1;
 
@@ -661,11 +672,11 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
   if (cmode == NRHD_COMP_GZIP_ONTHEFLY && fd >= 0) {
     int src = dup(fd);
     if (src >= 0) {
-      buf_init(&gz_buf);
       if (compress_gzip_fd(src, &gz_buf) == 0 && gz_buf.p) {
         use_gz_buf = 1;
         total = (long long)gz_buf.len;
       } else {
+        /* Compression failed: serve the original instead. */
         buf_free(&gz_buf);
       }
       close(src);
