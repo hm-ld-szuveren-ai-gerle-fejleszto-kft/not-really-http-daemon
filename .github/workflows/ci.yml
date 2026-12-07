@@ -171,6 +171,17 @@ jobs:
             # zlib is part of the OpenBSD base system; libcurl headers ship with the
             # curl package itself (there is no separate curl-dev on OpenBSD).
             pkg_add gmake curl pandoc
+            # OpenBSD's curl package installs a versioned shared library
+            # (libcurl.so.26.37) but no unversioned libcurl.so symlink, so
+            # "-lcurl" cannot link. Create the symlink so the libcurl probe
+            # succeeds and /md/ uses pandoc-server like every other platform.
+            # The symlink is only created if the versioned library exists, so
+            # this is a no-op if OpenBSD ever ships the symlink itself.
+            for v in /usr/local/lib/libcurl.so.*; do
+              [ -e "$v" ] || continue
+              ln -sf "$v" /usr/local/lib/libcurl.so
+              break
+            done
           run: |
             gmake
             gmake check
