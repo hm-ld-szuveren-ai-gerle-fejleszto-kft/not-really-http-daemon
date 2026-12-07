@@ -1993,11 +1993,38 @@ void cfg_markdown_resolve(cfg_t *c)
       }
       if (!already) {
         char **nv = realloc(c->sandbox.unveil_paths,
-                            (c->sandbox.nunveil + 1) * sizeof(char *));
+                            (c->sandbox.nunveil + 2) * sizeof(char *));
         if (nv) {
           c->sandbox.unveil_paths = nv;
           c->sandbox.unveil_paths[c->sandbox.nunveil] = xstrdup(pandoc_dir);
           c->sandbox.nunveil++;
+
+          /*
+           * Also unveil the dynamic loader's directory. On OpenBSD a
+           * dynamically-linked binary is loaded by /usr/libexec/ld.so, and
+           * unveil blocks it unless that path is exposed too — execlp then
+           * fails with EACCES ("Permission denied") even though the binary
+           * itself is executable and its directory is unveiled. pandoc's
+           * PLIST ships no shared libraries (it is statically linked), so
+           * the loader is the only other path the exec needs.
+           */
+          {
+            const char *loader_dir = "/usr/libexec";
+            size_t j;
+            int dup = 0;
+
+            for (j = 0; j < c->sandbox.nunveil; j++) {
+              if (strcmp(c->sandbox.unveil_paths[j], loader_dir) == 0) {
+                dup = 1;
+                break;
+              }
+            }
+            if (!dup) {
+              c->sandbox.unveil_paths[c->sandbox.nunveil] =
+                xstrdup(loader_dir);
+              c->sandbox.nunveil++;
+            }
+          }
         }
       }
     }
