@@ -580,6 +580,11 @@ Rendered pages carry the source file's ETag and Last-Modified, so a conditional
 request is answered with a 304 without invoking pandoc. Range requests are not
 honoured: rendered output is not a stable byte range across renders.
 
-See SECURITY.md for the threat model, including the fact that pandoc-server
-itself runs unsandboxed because `pandoc server` does not accept --sandbox.
+On OpenBSD, the sandbox (pledge/unveil) is applied before the accept loop.
+When markdown rendering is enabled, nrhd unveils pandoc's installation
+directory and `/usr/libexec` (the dynamic loader) with `rx` permission so the
+subprocess renderer can be exec'd — `unveil(path, "r")` alone grants read but
+not search, and `execve` needs to traverse the directory. See SECURITY.md for
+the full threat model, including the fact that pandoc-server itself runs
+unsandboxed because `pandoc server` does not accept --sandbox.
 

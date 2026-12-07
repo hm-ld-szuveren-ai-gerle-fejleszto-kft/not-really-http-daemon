@@ -94,7 +94,8 @@ On OpenBSD, nrhd applies `pledge(2)` and `unveil(2)` to restrict syscalls and
 filesystem access:
 
 - **pledge promises:** `stdio rpath wpath cpath inet proc exec`
-- **unveil:** document root, read-only
+- **unveil:** document root, read-only; plus pandoc's directory and
+  `/usr/libexec` with `rx` when markdown rendering is enabled (see below)
 
 The sandbox is enabled by default on OpenBSD and can be configured via:
 ```
@@ -107,6 +108,23 @@ sandbox = {
 
 Note: `pledge()` is irreversible and called once at startup. SIGHUP reload does
 not re-pledge. Failure to apply the sandbox is fatal on OpenBSD.
+
+#### Markdown rendering under the sandbox
+
+When `markdown.enabled` is set and pandoc is on PATH, nrhd unveils pandoc's
+installation directory and `/usr/libexec` (the dynamic loader) with `rx`
+permission. This is required because:
+
+- `unveil(path, "r")` on a directory grants read but **not** search (`x`), and
+  `execve` needs to traverse the directory to reach the binary. Without `x`,
+  the exec fails with `EACCES` ("Permission denied") even though the binary is
+  executable.
+- On OpenBSD, dynamically-linked binaries are loaded by `/usr/libexec/ld.so`,
+  which must also be unveiled for the exec to succeed.
+
+pandoc's PLIST ships no shared libraries (it is statically linked), so the
+loader is the only other path the exec needs. Operator-listed `unveil_paths`
+remain read-only (`r`); only the paths the markdown feature adds get `rx`.
 
 ### Fuzzing
 
