@@ -1836,6 +1836,69 @@ int cfg_validate(const cfg_t *c, cfg_errs_t *errs)
  * stat of the current directory. An absolute or relative markdown.pandoc is
  * checked directly instead.
  */
+/*
+ * Return the directory containing the pandoc binary, or NULL if it cannot be
+ * determined. Used to unveil pandoc's installation directory under the
+ * OpenBSD sandbox so the renderer can read its data files.
+ */
+static const char *cfg_pandoc_dir(const char *name)
+{
+  const char *pathenv;
+  char probe[1024];
+  const char *p;
+  size_t n;
+
+  if (!name || !*name)
+    return NULL;
+
+  /* An explicit path: return its directory. */
+  if (strchr(name, '/')) {
+    const char *slash = strrchr(name, '/');
+    if (slash == name)
+      return "/";
+    /* Return a pointer into the original string; caller must not free. */
+    static char dirbuf[1024];
+    n = (size_t)(slash - name);
+    if (n >= sizeof(dirbuf))
+      return NULL;
+    memcpy(dirbuf, name, n);
+    dirbuf[n] = '\0';
+    return dirbuf;
+  }
+
+  pathenv = getenv("PATH");
+  if (!pathenv || !*pathenv)
+    return NULL;
+
+  p = pathenv;
+  while (*p) {
+    const char *sep = strchr(p, ':');
+    size_t dlen = sep ? (size_t)(sep - p) : strlen(p);
+
+    n = dlen ? dlen : 1;
+    if (n + 1 + strlen(name) + 1 > sizeof(probe))
+      return NULL;
+
+    memcpy(probe, p, n);
+    probe[n] = dlen ? '/' : '\0';
+    strcpy(probe + (dlen ? n + 1 : n), name);
+    if (access(probe, X_OK) == 0) {
+      static char dirbuf2[1024];
+      memcpy(dirbuf2, probe, strlen(probe) + 1);
+      /* Truncate to the directory portion. */
+      char *slash = strrchr(dirbuf2, '/');
+      if (slash)
+        *slash = '\0';
+      return dirbuf2;
+    }
+
+    if (!sep)
+      break;
+    p = sep + 1;
+  }
+  return NULL;
+}
+
 static int cfg_pandoc_on_path(const char *name)
 {
   const char *pathenv;
@@ -1904,6 +1967,41 @@ void cfg_markdown_resolve(cfg_t *c)
     ; /* already on and supported */
   else if (!c->markdown.enabled && c->markdown.pandoc_available)
     c->markdown.enabled = 1;   /* auto-enabled */
+
+  /*
+   * When markdown is enabled and pandoc is present, the renderer needs to
+   * read pandoc's own data files. Under the OpenBSD sandbox those paths are
+   * not unveiled by default, so pandoc fails and /md/ renders nothing. Add
+   * pandoc's installation directory to the unveil list so the subprocess
+   * renderer can read what it needs. This is a no-op on platforms without
+   * unveil and when the sandbox is disabled.
+   */
+  if (c->markdown.enabled && c->markdown.pandoc_available &&
+      c->sandbox.enabled) {
+    const char *pandoc_dir = cfg_pandoc_dir(c->markdown.pandoc
+                                          ? c->markdown.pandoc : "pandoc");
+    if (pandoc_dir) {
+      /* Avoid duplicating a path the operator already listed. */
+      size_t i;
+      int already = 0;
+
+      for (i = 0; i < c->sandbox.nunveil; i++) {
+        if (strcmp(c->sandbox.unveil_paths[i], pandoc_dir) == 0) {
+          already = 1;
+          break;
+        }
+      }
+      if (!already) {
+        char **nv = realloc(c->sandbox.unveil_paths,
+                            (c->sandbox.nunveil + 1) * sizeof(char *));
+        if (nv) {
+          c->sandbox.unveil_paths = nv;
+          c->sandbox.unveil_paths[c->sandbox.nunveil] = xstrdup(pandoc_dir);
+          c->sandbox.nunveil++;
+        }
+      }
+    }
+  }
 }
 
 int cfg_markdown_enabled(const cfg_t *c)

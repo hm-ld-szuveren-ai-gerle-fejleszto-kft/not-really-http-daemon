@@ -116,6 +116,26 @@ int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
       log_info("unveiled %s read-only", root);
     }
 
+    /*
+     * Unveil any additional paths the operator listed. These are read-only
+     * too: the sandbox's job is to restrict, not to grant write access. The
+     * markdown feature adds pandoc's installation directory here so the
+     * renderer can read its own data files; without that, pandoc fails under
+     * the sandbox and /md/ renders nothing.
+     */
+    for (i = 0; i < cfg->sandbox.nunveil; i++) {
+      const char *p = cfg->sandbox.unveil_paths[i];
+
+      if (!p || !*p)
+        continue;
+      if (unveil(p, "r") != 0) {
+        log_warn("unveil(%s, \"r\") failed: %s; continuing without it",
+                 p, strerror(errno));
+        continue;
+      }
+      log_info("unveiled %s read-only", p);
+    }
+
     /* Finalize unveil: no more paths can be added after this. */
     if (unveil(NULL, NULL) != 0) {
       log_error("unveil finalize failed: %s", strerror(errno));
