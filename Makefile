@@ -281,6 +281,12 @@ FUZZ_OBJ   := $(SRC:src/%.c=build/fuzz_%.o) build/fuzz_cJSON.o
 FUZZ_CFG_SRC := tests/fuzz/config_fuzz.c
 FUZZ_CFG_BIN := build/fuzz-config
 
+# Third target: the string utilities (percent-decoding, dot-segment removal,
+# NFC normalisation, size/duration parsing, glob matching, HTML escaping).
+# These are the pure functions the security boundary leans on.
+FUZZ_UTIL_SRC := tests/fuzz/util_fuzz.c
+FUZZ_UTIL_BIN := build/fuzz-util
+
 .PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec
 
 all: $(BIN)
@@ -401,7 +407,7 @@ build/rel_%.o: src/%.c
 # Fuzz build
 # ---------------------------------------------------------------------------
 
-fuzz: $(FUZZ_BIN) $(FUZZ_CFG_BIN)
+fuzz: $(FUZZ_BIN) $(FUZZ_CFG_BIN) $(FUZZ_UTIL_BIN)
 
 $(FUZZ_BIN): $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
@@ -410,6 +416,10 @@ $(FUZZ_BIN): $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 $(FUZZ_CFG_BIN): $(FUZZ_CFG_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
 	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_CFG_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+
+$(FUZZ_UTIL_BIN): $(FUZZ_UTIL_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
+	@mkdir -p build
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_UTIL_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
 
 build/fuzz_%.o: src/%.c
 	@mkdir -p build

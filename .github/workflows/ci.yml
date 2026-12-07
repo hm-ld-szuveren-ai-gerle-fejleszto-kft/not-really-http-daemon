@@ -91,10 +91,19 @@ jobs:
           timeout 300 ./build/fuzz-config tests/fuzz/corpus/config tests/fuzz/config_seeds \
             -max_total_time=300 \
             -max_len=65536 \
+            -dict=tests/fuzz/config.dict \
             -artifact_prefix=build/fuzz-crashes/config/ \
             -rss_limit_mb=2048 \
             -timeout=10 \
             2>&1 | tee build/fuzz-config.log || true
+          timeout 300 ./build/fuzz-util tests/fuzz/corpus/util tests/fuzz/util_seeds \
+            -max_total_time=300 \
+            -max_len=65536 \
+            -dict=tests/fuzz/util.dict \
+            -artifact_prefix=build/fuzz-crashes/util/ \
+            -rss_limit_mb=2048 \
+            -timeout=10 \
+            2>&1 | tee build/fuzz-util.log || true
       - name: Upload crash artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -110,6 +119,7 @@ jobs:
           path: |
             build/fuzz-http.log
             build/fuzz-config.log
+            build/fuzz-util.log
           retention-days: 30
       - name: Upload corpus for reuse
         if: always()
