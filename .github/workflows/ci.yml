@@ -116,6 +116,17 @@ jobs:
   # ---------------------------------------------------------------------------
   # OpenBSD: QEMU job, builds with hardening, runs the suite under it,
   # tests pledge/unveil enforcement. Non-gating initially until stable.
+  #
+  # Known limitation, why this job stays non-gating: the suite's test config
+  # leaves the sandbox at its default (pledge/unveil enabled, unveil limited
+  # to the document root), and pandoc lives outside that root, so the
+  # /md/ rendering assertions fail here — the pandoc exec is not visible
+  # under unveil, and under QEMU emulation pandoc's startup is slow enough
+  # to hold workers past the render timeout. The libcurl probe also finds no
+  # headers on OpenBSD, so rendering falls back to per-request subprocesses.
+  # Fixing this properly means either unveiling pandoc's directory when
+  # markdown is enabled, or a test config that adjusts the sandbox; both need
+  # a real OpenBSD environment to verify against.
   # ---------------------------------------------------------------------------
   openbsd:
     runs-on: ubuntu-latest
