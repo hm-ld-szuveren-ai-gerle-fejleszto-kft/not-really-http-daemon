@@ -1,8 +1,0 @@
-POST / HTTP/1.1
-Host: example.com
-Transfer-Uncoding: chunked
-
-5
-Hello
-0
-

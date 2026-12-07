@@ -4,3 +4,10 @@ build/
 
 # Subagent worktrees (kept inside the workspace by the sandbox)
 /worktrees/
+
+# libFuzzer corpus artifacts. The hand-written seeds in tests/fuzz/seeds/ are
+# committed; everything else a run produces is not. Left unchecked, a fuzz run
+# scatters hundreds of hash-named files into the seed directory, which is
+# exactly what happened once.
+/tests/fuzz/corpus/
+/tests/fuzz/seeds/*[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*

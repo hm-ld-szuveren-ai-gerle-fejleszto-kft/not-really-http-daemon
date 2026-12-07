@@ -1,7 +1,0 @@
-GET / HTTP/1.1
-Host: example.oe.com
-X-Injected: value
-EVIL: heam
-X-Injected: va
-EVIL: header
-

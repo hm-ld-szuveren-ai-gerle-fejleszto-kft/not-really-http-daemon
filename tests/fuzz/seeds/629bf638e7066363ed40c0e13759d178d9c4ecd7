@@ -1,5 +1,0 @@
-GET /SSSSSSSSSSSSSSSSSSSS%SSSSSSSSSSSSSSSSSSSS HTTP/1.1
-Host: example.com
-X-Injected: value
-EVIL: header
-

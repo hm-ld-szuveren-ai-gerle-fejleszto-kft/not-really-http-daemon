@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl libcurl4-openssl-dev pandoc
       - name: Build
         run: make
       - name: Unit tests
@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl libcurl4-openssl-dev pandoc
       - name: Build with sanitizers
         run: make
       - name: Unit tests under ASan
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl libcurl4-openssl-dev pandoc
       - name: Build with TSan
         run: make tsan
       - name: Unit tests under TSan
@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl clang
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl libcurl4-openssl-dev pandoc clang
       - name: Build fuzz harness
         run: make fuzz
       - name: Run fuzzer (5 minutes)
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl libcurl4-openssl-dev pandoc
       - name: Build release
         run: make release
       - name: Verify hardening
@@ -128,7 +128,7 @@ jobs:
         with:
           release: "8"
           prepare: |
-            pkg_add gmake zlib curl
+            pkg_add gmake zlib curl curl-dev pandoc
           run: |
             gmake
             gmake check

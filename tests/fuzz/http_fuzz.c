@@ -23,6 +23,7 @@
 
 #include <nrhd/config.h>
 #include <nrhd/http_req.h>
+#include <nrhd/markdown.h>
 #include <nrhd/security.h>
 #include <nrhd/util.h>
 
@@ -87,6 +88,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
        */
       close(root_fd);
       (void)rc;
+    }
+
+    /*
+     * Exercise the /md/ mapping on the same input. md_map_path does suffix
+     * arithmetic on an attacker-controlled path, and md_map_dir_path probes
+     * for a directory; both must survive arbitrary bytes without running off
+     * the end of the buffer.
+     */
+    {
+      char mapped[512];
+      char dirform[512];
+
+      mapped[0] = dirform[0] = '\0';
+      (void)md_is_request(req->path);
+      (void)md_map_path(req->path, cfg, mapped, sizeof(mapped));
+      (void)md_map_dir_path(req->path, cfg, dirform, sizeof(dirform));
     }
   }
 

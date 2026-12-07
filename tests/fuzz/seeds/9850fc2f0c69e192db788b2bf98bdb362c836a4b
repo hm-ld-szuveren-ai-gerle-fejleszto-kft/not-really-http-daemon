@@ -1,2 +1,0 @@
-GET /file%00.txt HTTP/1.1
-Hostamptampl8
