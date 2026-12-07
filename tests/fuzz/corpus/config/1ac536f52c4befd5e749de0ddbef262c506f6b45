@@ -1,0 +1,2 @@
+root = /srv/u2
+limits = { read_timeout = 5s, keepalive_timeout = 0h }080 }

@@ -1,0 +1,5 @@
+root = /srv/www
+threads = 15
+listener.http = { bind = 0.0.0.0, port = 80, proxy_protocol = true }
+listener.tls = { bind = 127. pthreads =ort = 4 45 }
+limits = { read_timeout =0e1 s,  "*.enÿÿÿÿÿÿÿ÷ÿÿÿ

@@ -5,9 +5,13 @@ build/
 # Subagent worktrees (kept inside the workspace by the sandbox)
 /worktrees/
 
-# libFuzzer corpus artifacts. The hand-written seeds in tests/fuzz/seeds/ are
-# committed; everything else a run produces is not. Left unchecked, a fuzz run
-# scatters hundreds of hash-named files into the seed directory, which is
-# exactly what happened once.
-/tests/fuzz/corpus/
-/tests/fuzz/seeds/*[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*
+# libFuzzer corpus. The corpus directories ARE committed: runs accumulate
+# coverage across sessions, and the next run picks up where the last left off.
+# That is the point of tests/fuzz/corpus/. Seeds stay in their own directories
+# so a corpus minimisation pass can never delete them.
+#
+# Crash artifacts are NOT committed; they are triaged, fixed, and turned into
+# a regression seed if warranted.
+/tests/fuzz/crashes/
+build/fuzz-corpus/
+build/fuzz-crashes/

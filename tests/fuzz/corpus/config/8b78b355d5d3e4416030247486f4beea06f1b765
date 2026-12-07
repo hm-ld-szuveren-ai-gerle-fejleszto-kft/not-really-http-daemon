@@ -1,0 +1,4 @@
+root = /
+threads = 32
+limits = { read_timeout = 4s}
+listener.p = { bind = 126 port = 98080 }

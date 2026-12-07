@@ -1,0 +1,2 @@
+root = /srv/w
+listener.http = {port = 8080 }

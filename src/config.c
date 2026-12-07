@@ -1203,21 +1203,45 @@ static int parse_entries(parse_ctx_t *pc, lex_t *l, cfg_node_t *blk, int depth)
 /* File loading + include                                             */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Config files are human-authored and small. The cap exists because an
+ * include can name any path the process can read, and a config that includes
+ * a device or an enormous file would otherwise hang or OOM the process —
+ * which the fuzzer found immediately once it could reach cfg_load(). 16 MiB
+ * is far beyond any real config and still lets the fuzzer work at full size.
+ */
+#define CFG_MAX_FILE (16u * 1024u * 1024u)
+
 static char *read_file(const char *path, size_t *out_len)
 {
   FILE *f;
   long n;
   char *buf;
+  struct stat st;
 
   f = fopen(path, "rb");
   if (!f)
     return NULL;
+
+  /*
+   * Regular files only. A config that includes a device (or a FIFO that
+   * never gets a writer) would otherwise block or read unboundedly; the
+   * fuzzer's first include directive of "/dev/zero" found exactly that.
+   */
+  if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+    fclose(f);
+    return NULL;
+  }
   if (fseek(f, 0, SEEK_END) != 0) {
     fclose(f);
     return NULL;
   }
   n = ftell(f);
   if (n < 0) {
+    fclose(f);
+    return NULL;
+  }
+  if ((unsigned long)n > CFG_MAX_FILE) {
     fclose(f);
     return NULL;
   }

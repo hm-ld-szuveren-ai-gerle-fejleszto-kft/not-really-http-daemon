@@ -1,0 +1,2 @@
+root = /s
+limits = { read_timeout = 10S,  "*.e }

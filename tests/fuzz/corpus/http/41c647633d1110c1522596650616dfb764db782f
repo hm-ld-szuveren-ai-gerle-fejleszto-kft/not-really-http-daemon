@@ -1,0 +1,3 @@
+GET /file%00t HTTP/1.1
+Host:ÿexample.com
+

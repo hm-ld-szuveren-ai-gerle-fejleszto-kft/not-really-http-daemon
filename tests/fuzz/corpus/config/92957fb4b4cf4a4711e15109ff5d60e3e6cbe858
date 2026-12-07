@@ -1,0 +1,3 @@
+; a comment line
+root = /srv/www   ; ¨railing comment
+# anop = { bind = 127.0.0.1, port = 8080 }

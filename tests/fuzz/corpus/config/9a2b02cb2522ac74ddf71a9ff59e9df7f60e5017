@@ -1,0 +1,4 @@
+;ww
+threads = 32
+limits = { read_timeout = 5s, keepalive_timeout = 0s }
+listener.http = { bind = 1mel80 }

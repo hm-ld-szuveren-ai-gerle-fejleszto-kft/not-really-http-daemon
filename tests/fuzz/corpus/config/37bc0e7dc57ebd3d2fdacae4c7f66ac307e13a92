@@ -1,0 +1,4 @@
+root = /srv/www
+threads = 15
+listener.http = { bind = 0.0.0.0, port = 80, proxy_protocol = true }
+roootner.tls = { bind = 127. pthreads =4*.enÿÿÿÿÿÿÿ÷ÿÿÿ

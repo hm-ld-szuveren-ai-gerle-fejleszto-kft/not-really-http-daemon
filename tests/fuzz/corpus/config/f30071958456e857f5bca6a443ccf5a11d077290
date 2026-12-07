@@ -1,0 +1,3 @@
+;= 32
+limits = {  keepalive_timeout = 0s }
+listener.hp = { bind = 1m0 }

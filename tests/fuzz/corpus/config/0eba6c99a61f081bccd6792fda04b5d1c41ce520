@@ -1,0 +1,4 @@
+root = /srv/www
+threads = 31
+limits = { read_timeout = 5s, keepalive_timeout = 1s }
+listener.http = { bind = 127.0.0.1, port = 808

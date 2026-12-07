@@ -1,0 +1,3 @@
+root = /w
+threads = 32
+limits = { read_timeout = 5soot = /s8080 }

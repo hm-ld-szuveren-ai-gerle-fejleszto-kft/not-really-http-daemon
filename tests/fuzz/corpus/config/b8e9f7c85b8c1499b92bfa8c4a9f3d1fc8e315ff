@@ -1,0 +1,2 @@
+root = w2
+limits = { read_timeout = 0s, keepalive_timeout = 0

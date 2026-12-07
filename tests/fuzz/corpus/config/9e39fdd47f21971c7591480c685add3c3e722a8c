@@ -1,0 +1,2 @@
+root = s
+limits = { read_timeout = 56S,A*e }

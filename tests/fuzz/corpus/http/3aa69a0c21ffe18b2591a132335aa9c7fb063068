@@ -1,0 +1,3 @@
+GET /%2e%2etc/passwd HTTP/1.1
+Host: example.com
+

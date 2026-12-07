@@ -1,0 +1,2 @@
+root = /srv/w32
+limits = { read_timeout = 0

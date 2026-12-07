@@ -1,0 +1,4 @@
+root = /srvww
+threads = 32
+limits = { read_timeout = 5s, keepalive_timeout = 0s }
+listener.http = { bind = 127.0.0.1, port = 8080 }

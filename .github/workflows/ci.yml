@@ -73,17 +73,28 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zlib1g-dev curl libcurl4-openssl-dev pandoc clang
       - name: Build fuzz harness
         run: make fuzz
-      - name: Run fuzzer (5 minutes)
+      - name: Run fuzzer (5 minutes per target)
         run: |
-          mkdir -p build/fuzz-corpus
-          timeout 300 ./build/fuzz-http tests/fuzz/seeds \
+          mkdir -p build/fuzz-crashes/http build/fuzz-crashes/config
+          # The committed corpus in tests/fuzz/corpus/ is the seed corpus and
+          # the work directory: CI picks up whatever local runs accumulated,
+          # and any new coverage it finds is uploaded as an artifact for the
+          # next run to seed from.
+          timeout 300 ./build/fuzz-http tests/fuzz/corpus/http tests/fuzz/seeds \
             -max_total_time=300 \
-            -max_len=4096 \
+            -max_len=65536 \
             -dict=tests/fuzz/http.dict \
-            -artifact_prefix=build/fuzz-crashes/ \
+            -artifact_prefix=build/fuzz-crashes/http/ \
             -rss_limit_mb=2048 \
-            -timeout=5 \
-            2>&1 | tee build/fuzz.log || true
+            -timeout=10 \
+            2>&1 | tee build/fuzz-http.log || true
+          timeout 300 ./build/fuzz-config tests/fuzz/corpus/config tests/fuzz/config_seeds \
+            -max_total_time=300 \
+            -max_len=65536 \
+            -artifact_prefix=build/fuzz-crashes/config/ \
+            -rss_limit_mb=2048 \
+            -timeout=10 \
+            2>&1 | tee build/fuzz-config.log || true
       - name: Upload crash artifacts
         if: always()
         uses: actions/upload-artifact@v4
@@ -91,12 +102,21 @@ jobs:
           name: fuzz-crashes-seed-${{ matrix.seed }}
           path: build/fuzz-crashes/
           retention-days: 30
-      - name: Upload fuzz log
+      - name: Upload fuzz logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-log-seed-${{ matrix.seed }}
-          path: build/fuzz.log
+          name: fuzz-logs-seed-${{ matrix.seed }}
+          path: |
+            build/fuzz-http.log
+            build/fuzz-config.log
+          retention-days: 30
+      - name: Upload corpus for reuse
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus-seed-${{ matrix.seed }}
+          path: tests/fuzz/corpus/
           retention-days: 30
 
   # ---------------------------------------------------------------------------

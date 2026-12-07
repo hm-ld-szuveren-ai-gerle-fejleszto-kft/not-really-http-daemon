@@ -1,0 +1,2 @@
+root = z/srv/w
+listener.ht = {port = 8080 }

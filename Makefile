@@ -275,6 +275,12 @@ FUZZ_SRC    := tests/fuzz/http_fuzz.c
 FUZZ_BIN   := build/fuzz-http
 FUZZ_OBJ   := $(SRC:src/%.c=build/fuzz_%.o) build/fuzz_cJSON.o
 
+# Second target: the configuration parser. Separate binary because the
+# corpora and seeds are unrelated, and separate so a crash in one does not
+# hide progress in the other.
+FUZZ_CFG_SRC := tests/fuzz/config_fuzz.c
+FUZZ_CFG_BIN := build/fuzz-config
+
 .PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec
 
 all: $(BIN)
@@ -395,11 +401,15 @@ build/rel_%.o: src/%.c
 # Fuzz build
 # ---------------------------------------------------------------------------
 
-fuzz: $(FUZZ_BIN)
+fuzz: $(FUZZ_BIN) $(FUZZ_CFG_BIN)
 
 $(FUZZ_BIN): $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
 	@mkdir -p build
 	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
+
+$(FUZZ_CFG_BIN): $(FUZZ_CFG_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ))
+	@mkdir -p build
+	$(FUZZ_CC) $(CFLAGS) $(FUZZ_CFLAGS) -o $@ $(FUZZ_CFG_SRC) $(filter-out build/fuzz_main.o, $(FUZZ_OBJ)) $(LDFLAGS) $(FUZZ_LDFLAGS)
 
 build/fuzz_%.o: src/%.c
 	@mkdir -p build

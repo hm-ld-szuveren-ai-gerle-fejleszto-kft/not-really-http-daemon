@@ -1,0 +1,2 @@
+listener.http = { bind  = 80, proxy_protocol = true}
+4*.e÷ÿÿÿ

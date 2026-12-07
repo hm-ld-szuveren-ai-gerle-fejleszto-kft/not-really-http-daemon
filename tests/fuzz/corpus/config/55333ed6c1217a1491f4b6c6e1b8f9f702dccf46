@@ -1,0 +1,6 @@
+root = /srv/www
+threads = 15
+listener.http = { bind = 0.0.0.0, port = 80, proxy_protocol = true }
+listener.tls = { bind = 127.0.0.1, port = 443 }
+limits = { read_timeout = 10s, keepalive_timeout = 30s, max_body = 1M }
+log = { level = inrrfo, access = stdout, format = co".*", "*.env"] }
