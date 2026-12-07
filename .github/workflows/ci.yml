@@ -189,6 +189,13 @@ jobs:
             cc -I/usr/local/include -L/usr/local/lib -lcurl /tmp/probe.c -o /tmp/probe.bin 2>&1 \
               && echo 'probe with symlink: OK' || echo 'probe with symlink: FAIL'
           run: |
+            # Show the libcurl probe result before the build, so a silent
+            # "no" is visible next to the symlink that was just created.
+            echo '--- libcurl probe (pre-build) ---'
+            ls -la /usr/local/lib/libcurl.so 2>/dev/null || echo 'symlink missing'
+            printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' > /tmp/probe2.c
+            cc -lcurl /tmp/probe2.c -o /dev/null 2>&1 && echo 'probe1 (cc -lcurl): OK' || echo 'probe1 (cc -lcurl): FAIL'
+            cc -I/usr/local/include -L/usr/local/lib -lcurl /tmp/probe2.c -o /dev/null 2>&1 && echo 'probe2 (with -I/-L): OK' || echo 'probe2 (with -I/-L): FAIL'
             gmake
             gmake check
             gmake release
