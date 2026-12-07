@@ -175,38 +175,12 @@ jobs:
             # (libcurl.so.26.37) but no unversioned libcurl.so symlink, so
             # "-lcurl" cannot link. Create the symlink so the libcurl probe
             # succeeds and /md/ uses pandoc-server like every other platform.
-            echo '--- libcurl setup ---'
-            ls -la /usr/local/lib/libcurl* 2>/dev/null || echo 'no libcurl files'
             for v in /usr/local/lib/libcurl.so.*; do
               [ -e "$v" ] || continue
-              echo "creating symlink: $v -> /usr/local/lib/libcurl.so"
               ln -sf "$v" /usr/local/lib/libcurl.so
               break
             done
-            ls -la /usr/local/lib/libcurl.so 2>/dev/null || echo 'symlink NOT created'
-            # Also verify the probe would succeed with the symlink in place.
-            printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' > /tmp/probe.c
-            cc -I/usr/local/include -L/usr/local/lib -lcurl /tmp/probe.c -o /tmp/probe.bin 2>&1 \
-              && echo 'probe with symlink: OK' || echo 'probe with symlink: FAIL'
           run: |
-            # Show the libcurl probe result before the build, so a silent
-            # "no" is visible next to the symlink that was just created.
-            echo '--- libcurl probe (pre-build) ---'
-            ls -la /usr/local/lib/libcurl.so 2>/dev/null || echo 'symlink missing'
-            echo "curl-config --cflags: [$(curl-config --cflags 2>&1)]"
-            echo "curl-config --libs:   [$(curl-config --libs 2>&1)]"
-            printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' > /tmp/probe2.c
-            cc -lcurl /tmp/probe2.c -o /dev/null 2>&1 && echo 'probe1 (cc -lcurl): OK' || echo 'probe1 (cc -lcurl): FAIL'
-            cc -I/usr/local/include -L/usr/local/lib -lcurl /tmp/probe2.c -o /dev/null 2>&1 && echo 'probe2 (with -I/-L): OK' || echo 'probe2 (with -I/-L): FAIL'
-            # The exact command the Makefile's probe runs, with its variables:
-            cc $(curl-config --cflags) $(curl-config --libs) /tmp/probe2.c -o /dev/null 2>&1 \
-              && echo 'probe3 (makefile probe): OK' || echo 'probe3 (makefile probe): FAIL'
-            # Print the probe value the Makefile actually computed, so a
-            # discrepancy between the manual probe (OK) and the build (no)
-            # is visible. gmake -pn prints variable assignments without
-            # running the build.
-            echo '--- makefile curl_probe ---'
-            gmake -pn 2>/dev/null | grep -E '^curl_probe|^HAVE_CURL|^CURL_CFLAGS|^CURL_LIBS' || true
             gmake
             gmake check
             gmake release
