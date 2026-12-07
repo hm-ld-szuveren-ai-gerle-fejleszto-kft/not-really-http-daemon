@@ -577,9 +577,21 @@ int main(int argc, char **argv)
     return 2;
   }
 
-  snprintf(crash_dir, sizeof(crash_dir), "%s/../crashes/%s",
-           corpus_dir, strrchr(corpus_dir, '/') ? strrchr(corpus_dir, '/') + 1
-                                                : corpus_dir);
+  /*
+   * Crashers go to tests/fuzz/crashes/<name>, which .gitignore excludes. The
+   * corpus is tests/fuzz/corpus/<name>, so the crashes root is one level up
+   * from the corpus and one directory over — derive it from the corpus path
+   * rather than hard-coding, so the tool works from any checkout layout.
+   */
+  {
+    const char *slash = strrchr(corpus_dir, '/');
+    char base[256];
+
+    snprintf(base, sizeof(base), "%s",
+             slash ? slash + 1 : corpus_dir);
+    snprintf(crash_dir, sizeof(crash_dir), "%s/../crashes/%s",
+             corpus_dir, base);
+  }
   if (mkdirs(crash_dir) != 0) {
     fprintf(stderr, "corpus-fuzz: cannot create '%s': %s\n",
             crash_dir, strerror(errno));
