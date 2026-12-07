@@ -439,32 +439,80 @@ static int write_all_timeout(int fd, const char *p, size_t n, int timeout_ms)
   return 0;
 }
 
-/* Transfer an fd-backed body. Returns 0 on success, -1 on error. */
-static int write_fd_body(int fd, const http_resp_t *r, int timeout_ms)
+/*
+ * Copy a descriptor-backed body to the socket.
+ *
+ * The descriptor is a parameter rather than a field of r: the caller clears
+ * r->body_fd before calling, so that a second write cannot reuse a descriptor
+ * it has already closed. Reading it back out of the struct would see -1 and
+ * send nothing — which is what happened before: every file response went out
+ * with correct headers and an empty body, and the suite missed it because it
+ * asserted status codes rather than bodies.
+ *
+ * The transfer is bounded by a deadline measured from entry. A client that
+ * stops reading must not hold a worker thread forever; the pool is small, and
+ * one stalled connection per worker takes the whole server down. A
+ * slow-but-progressing transfer is not cut short, only one that makes no
+ * headway before the deadline.
+ */
+static int write_fd_body(int body_fd, int fd, const http_resp_t *r,
+                         int timeout_ms)
 {
   long long off = r->body_off;
   long long end = r->body_end;
+  struct timespec deadline;
+  int have_deadline = 0;
 
-  (void)timeout_ms;
+  if (body_fd < 0)
+    return -1;
+
+  if (timeout_ms > 0) {
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline) == 0) {
+      deadline.tv_sec += (time_t)(timeout_ms / 1000);
+      deadline.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+      if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+      }
+      have_deadline = 1;
+    }
+  }
 
   while (off < end) {
     size_t want = (size_t)(end - off);
-#ifdef __linux__
+    long long transferred = 0;
+
+    if (have_deadline) {
+      struct timespec now;
+      long remain_ms;
+
+      if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        have_deadline = 0;
+      else {
+        remain_ms = (long)(deadline.tv_sec - now.tv_sec) * 1000L
+                  + (long)((deadline.tv_nsec - now.tv_nsec) / 1000000L);
+        if (remain_ms <= 0)
+          return -1;   /* the client is not keeping up */
+      }
+    }
+
     /*
-     * sendfile(2) on Linux. The output descriptor is the client socket and
-     * the input is the file; the kernel moves the bytes without copying
-     * them through the process. A partial transfer is normal and the loop
-     * continues from the returned count.
+     * Move at most one buffer's worth per pass so the deadline is rechecked
+     * regularly, rather than issuing one enormous write that could block for
+     * the duration of a stall.
      */
+    if (want > 65536)
+      want = 65536;
+
+#ifdef __linux__
     {
       /*
-       * sendfile(2) on Linux takes an off_t* for the offset and updates it in
-       * place; passing a long long* is a type error that GCC rejects under
-       * -Werror even though clang tolerates it. Use a dedicated off_t and
-       * copy the result back.
+       * sendfile(2) on Linux takes an off_t* and updates it in place; passing
+       * a long long* is a type error GCC rejects under -Werror even though
+       * clang tolerates it.
        */
       off_t so = (off_t)off;
-      ssize_t sent = sendfile(r->body_fd, fd, &so, want);
+      ssize_t sent = sendfile(body_fd, fd, &so, want);
       if (sent < 0) {
         if (errno == EINTR)
           continue;
@@ -473,12 +521,12 @@ static int write_fd_body(int fd, const http_resp_t *r, int timeout_ms)
       if (sent == 0)
         break;
       off += sent;
+      transferred = sent;
     }
 #else
     {
       char buf[65536];
-      ssize_t n = read(r->body_fd, buf,
-                        want > sizeof(buf) ? sizeof(buf) : want);
+      ssize_t n = read(body_fd, buf, want);
       if (n < 0) {
         if (errno == EINTR)
           continue;
@@ -486,11 +534,14 @@ static int write_fd_body(int fd, const http_resp_t *r, int timeout_ms)
       }
       if (n == 0)
         break;
-      if (write_all_timeout(fd, buf, (size_t)n, timeout_ms) != 0)
+      if (write_all_timeout(fd, buf, (size_t)n,
+                            have_deadline ? timeout_ms : 0) != 0)
         return -1;
       off += n;
+      transferred = n;
     }
 #endif
+    (void)transferred;
   }
   return 0;
 }
@@ -536,7 +587,7 @@ int http_resp_write(http_resp_t *r, int fd, int timeout_ms)
      * know which responses carry a descriptor and which do not.
      */
     r->body_fd = -1;
-    rc = write_fd_body(fd, r, timeout_ms);
+    rc = write_fd_body(body_fd, fd, r, timeout_ms);
     close(body_fd);
     if (rc != 0)
       return -1;

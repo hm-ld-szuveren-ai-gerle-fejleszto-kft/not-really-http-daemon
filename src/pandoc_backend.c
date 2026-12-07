@@ -320,12 +320,32 @@ static int pb_spawn_server(const cfg_t *cfg)
 
   if (pid == 0) {
     int devnull = open("/dev/null", O_RDWR);
+    long fd;
+
     if (devnull >= 0) {
       dup2(devnull, STDOUT_FILENO);
       dup2(devnull, STDERR_FILENO);
       if (devnull > STDERR_FILENO)
         close(devnull);
     }
+
+    /*
+     * Close every descriptor inherited from nrhd before exec.
+     *
+     * Without this the child keeps every pipe and socket the parent has open —
+     * observed as a dozen inherited pipes plus a listening socket. A child
+     * holding those makes the parent's poll() see descriptors that belong to
+     * someone else, and the server stops answering requests partway through a
+     * run. Closing the range is blunt but complete, and it is the standard
+     * way to do this when the set of inherited descriptors is not known at
+     * the call site.
+     *
+     * stdin/stdout/stderr are already redirected above, and fds 0-2 are
+     * therefore skipped.
+     */
+    for (fd = 3; fd < 4096; fd++)
+      close((int)fd);
+
     execlp(cfg->markdown.pandoc, cfg->markdown.pandoc,
             "server", "-p", portbuf, "-t", "10", (char *)NULL);
     _exit(127);

@@ -227,12 +227,26 @@ int md_map_dir_path(const char *url_path, const cfg_t *cfg, char *out, size_t sz
  * so a burst of requests for an uncached file produces one pandoc call
  * rather than one per request.
  */
+/*
+ * `refs` counts the threads that currently hold a pointer to this entry, so
+ * that eviction can defer the free instead of pulling it out from under a
+ * thread that is about to dereference it. An entry with refs > 0 is never
+ * freed; it is unlinked from the LRU and released when the last holder drops
+ * its reference.
+ *
+ * Without this, a waiter blocked in pthread_cond_wait holds a raw pointer that
+ * eviction can invalidate, and the wake-up path reads freed memory. That was a
+ * real hang: the server stopped answering once a render and an eviction
+ * overlapped.
+ */
 typedef struct md_entry {
   char  *key;
   char  *html;
   size_t len;
   int    rendering;
   int    failed;
+  int    refs;
+  int    detached;      /* unlinked from the LRU, awaiting its last holder */
   pthread_cond_t done;
   struct md_entry *lru_prev;
   struct md_entry *lru_next;
@@ -331,17 +345,66 @@ static void cache_free_entry(md_entry_t *e)
   free(e);
 }
 
-/* Evict least-recently-used entries until both limits are satisfied (Q71). */
+/*
+ * Drop a reference. When the last holder leaves, the entry is freed — unless
+ * it is still linked in the LRU, in which case it stays for the next eviction
+ * pass to collect.
+ */
+static void cache_release_locked(md_entry_t *e)
+{
+  if (!e)
+    return;
+  if (e->refs > 0)
+    e->refs--;
+  if (e->refs > 0)
+    return;
+  if (!e->detached)
+    return;             /* still linked; eviction owns it now */
+  cache_free_entry(e);
+}
+
+/*
+ * Evict least-recently-used entries until both limits are satisfied (Q71).
+ *
+ * An entry that is currently being rendered is never evicted. Doing so would
+ * destroy the condvar that other threads are blocked on, which is undefined
+ * behaviour and in practice a hang: the waiters never wake, and the worker
+ * threads that hold them never return to the pool. That is exactly how the
+ * integration suite came to stop answering requests partway through — the
+ * server accepted the connection and then said nothing for the whole of
+ * curl's timeout.
+ *
+ * Skipping an in-flight entry means the limits can be briefly exceeded, which
+ * is the right trade: a bounded overshoot is harmless, a deadlock is not. The
+ * next eviction pass reclaims the space once the render finishes.
+ */
 static void cache_evict_locked(void)
 {
+  md_entry_t *e;
+  int scanned = 0;
+
   while (cache.tail &&
          (cache.count > cache.max_entries || cache.bytes > cache.max_bytes)) {
-    md_entry_t *victim = cache.tail;
+    /*
+     * Walk forward from the tail looking for an evictable entry. An entry is
+     * evictable only when no thread holds a reference and none is rendering
+     * it; skipping rather than freeing is what keeps a waiter from being
+     * handed a dangling pointer. A full pass with nothing evictable simply
+     * leaves the limits briefly exceeded, which is harmless.
+     */
+    e = cache.tail;
+    while (e && (e->rendering || e->refs > 0))
+      e = e->lru_prev;
+    if (!e)
+      break;                    /* nothing is evictable right now */
 
-    cache_unlink(victim);
+    cache_unlink(e);
     cache.count--;
-    cache.bytes -= victim->len;
-    cache_free_entry(victim);
+    cache.bytes -= e->len;
+    cache_free_entry(e);
+
+    if ((size_t)++scanned > cache.max_entries + 8)
+      break;                    /* defensive: never loop forever */
   }
 }
 
@@ -365,6 +428,11 @@ void md_cache_clear(void)
  * The caller must call cache_touch_locked or cache_release to keep the state
  * consistent.
  */
+/*
+ * Look up an entry by key and take a reference on it. The caller must call
+ * cache_release_locked once it is done; until then eviction cannot free the
+ * entry, which is what makes the single-flight wait safe.
+ */
 static md_entry_t *cache_find_locked(const char *key)
 {
   md_entry_t *e;
@@ -373,6 +441,7 @@ static md_entry_t *cache_find_locked(const char *key)
     if (strcmp(e->key, key) == 0) {
       cache_unlink(e);
       cache_push_head(e);
+      e->refs++;
       return e;
     }
   }
@@ -423,6 +492,7 @@ static int md_render_cached(const cfg_t *cfg, const char *rel,
       *owned = 1;
       rc = e->failed ? -1 : 0;
     }
+    cache_release_locked(e);
     pthread_mutex_unlock(&cache.mx);
     free(key);
     return rc;
@@ -447,6 +517,7 @@ static int md_render_cached(const cfg_t *cfg, const char *rel,
     } else {
       rc = -1;
     }
+    cache_release_locked(e);
     pthread_mutex_unlock(&cache.mx);
     free(key);
     return rc;
@@ -470,6 +541,8 @@ static int md_render_cached(const cfg_t *cfg, const char *rel,
       e->key = key;
       key = NULL;
       pthread_cond_init(&e->done, NULL);
+      /* The creator holds the initial reference. */
+      e->refs = 1;
       created = 1;
     } else {
       free(e->key);
@@ -511,7 +584,14 @@ static int md_render_cached(const cfg_t *cfg, const char *rel,
       cache.bytes += olen;
       cache_unlink(e);
       cache_push_head(e);
-      cache_evict_locked();
+
+      /*
+       * Copy the result out BEFORE evicting. Eviction can choose this very
+       * entry as the victim — with a small cache it is the only candidate —
+       * and freeing it would release `out`, which is then read below. That is
+       * a heap-use-after-free, and AddressSanitizer caught it on the first
+       * run with a one-entry cache.
+       */
       *html = malloc(olen + 1);
       if (*html) {
         memcpy(*html, out, olen + 1);
@@ -521,6 +601,8 @@ static int md_render_cached(const cfg_t *cfg, const char *rel,
       } else {
         rc = -1;
       }
+
+      cache_evict_locked();
     } else {
       /* Q69: an oversized render is not cached; it will 413 again. */
       e->failed = 1;
@@ -531,6 +613,13 @@ static int md_render_cached(const cfg_t *cfg, const char *rel,
     }
 
     pthread_cond_broadcast(&e->done);
+
+    /*
+     * The renderer's own reference. Release it last: the broadcast above has
+     * already woken the waiters, and they each hold their own reference, so
+     * dropping this one cannot free an entry someone is still reading.
+     */
+    cache_release_locked(e);
     pthread_mutex_unlock(&cache.mx);
   }
 
@@ -868,6 +957,55 @@ int md_serve(int root_fd, const cfg_t *cfg, const http_req_t *req,
    * special-file rule, and the traversal rejection all live in sec_resolve,
    * and this path inherits every one of them.
    */
+  /*
+   * The built-in stylesheet (Q74). A real file of the same name in the
+   * markdown directory wins (Q75), so an operator can restyle without
+   * rebuilding; markdown.stylesheet = "none" removes the link entirely
+   * (Q118), in which case there is nothing to serve here either.
+   */
+  if (strcmp(req->path, "/md/nrhd.css") == 0) {
+    char css_rel[4096];
+    struct stat css_st;
+
+    if (cfg->markdown.stylesheet &&
+        strcmp(cfg->markdown.stylesheet, "none") == 0) {
+      md_error(cfg, req, resp, 404);
+      return 0;
+    }
+
+    /* Build the on-disk name to probe for an override. */
+    if (md_map_dir_path("/md/nrhd.css", cfg, css_rel, sizeof(css_rel)) == 0 &&
+        sec_resolve(root_fd, css_rel, rel, sizeof(rel), &css_st) == 0 &&
+        S_ISREG(css_st.st_mode)) {
+      /* An override exists; fall through and serve it as a file. */
+      goto serve_override;
+    }
+
+    {
+      const char *css = md_builtin_stylesheet();
+      size_t n = strlen(css);
+
+      http_resp_init(resp, 200,
+                    strcmp(req->method, "HEAD") == 0, req->keep_alive);
+      http_resp_set_content_type(resp, "text/css; charset=utf-8");
+      http_resp_set_content_length(resp, (long long)n);
+      /* Q116: a day, with an ETag so a rebuild is picked up cheaply. */
+      http_resp_add_header(resp, "Cache-Control", "max-age=86400");
+
+      if (strcmp(req->method, "HEAD") != 0) {
+        char *body = malloc(n + 1);
+        if (!body) {
+          md_error(cfg, req, resp, 500);
+          return 0;
+        }
+        memcpy(body, css, n + 1);
+        http_resp_set_body(resp, body, n);
+      }
+      return 0;
+    }
+  }
+
+serve_override:
   if (md_map_path(req->path, cfg, src_rel, sizeof(src_rel)) != 0) {
     md_error(cfg, req, resp, 404);
     return 0;

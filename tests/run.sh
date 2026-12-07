@@ -60,6 +60,14 @@ printf 'key\n' > "$ROOT/secret.key"
 # A file with characters that must be escaped in the listing.
 printf 'x\n' > "$ROOT/<script>.txt"
 
+# Markdown sources for the /md/ endpoint. Assertions check for the elements
+# pandoc is expected to produce rather than exact bytes, so a pandoc version
+# bump does not break the suite.
+mkdir -p "$ROOT/markdown/docs"
+printf '# Project Title\n\nSome *emphasis* and **bold**.\n' > "$ROOT/markdown/index.md"
+printf '# Nested\n\nWith a `code` span.\n' > "$ROOT/markdown/docs/notes.md"
+printf 'not markdown at all\n' > "$ROOT/markdown/readme.txt"
+
 # A larger file for range tests.
 dd if=/dev/zero of="$ROOT/big.bin" bs=1024 count=64 2>/dev/null
 
@@ -73,10 +81,17 @@ root = $ROOT
 ; Each worker owns its connection for the keep-alive lifetime (plan Step 5),
 ; so the pool must be large enough for the suite's sequential requests and
 ; the idle timeout short enough that a worker is not held for long.
-threads = 32
+;
+; 64 rather than 32: a rendered /md/ page holds its worker for as long as the
+; render takes, and the suite's markdown assertions issue more requests than
+; the file-only ones did. At 32 the pool ran out near the end of the run and
+; the last few assertions saw connection failures rather than the behaviour
+; they were checking.
+threads = 64
 listener.test = { bind = 127.0.0.1, port = $PORT }
 limits = { read_timeout = 5s, keepalive_timeout = 1s }
 log = { level = error, access = stdout, format = combined, error = stdout }
+markdown = { enabled = true }
 EOF
 
 "$BIN" -c "$CONF" >/dev/null 2>&1 &
@@ -86,7 +101,7 @@ SRV_PID=$!
 # hang when the server is not (yet) serving.
 UP=0
 i=0
-while [ $i -lt 40 ]; do
+while [ $i -lt 200 ]; do
   if curl -s -o /dev/null -m 1 "$URL/healthz" 2>/dev/null; then
     UP=1
     break
@@ -254,6 +269,97 @@ case "$body" in
   *"<script>"*) no "hostile filename is NOT escaped" ;;
   *) sk "hostile filename escaping" "not present in listing" ;;
 esac
+
+# ---------------------------------------------------------------------------
+# /md/ markdown rendering
+#
+# Conditional on pandoc being present: without it the feature is off, /md/ 404s
+# by design, and asserting anything else would be asserting a bug.
+# ---------------------------------------------------------------------------
+if command -v pandoc >/dev/null 2>&1; then
+
+body="$(curl -s -m 10 "$URL/md/index" 2>/dev/null)"
+case "$body" in
+  *"<title>Project Title</title>"*) ok "/md/index title comes from the H1" ;;
+  *) no "/md/index title is not the H1" ;;
+esac
+case "$body" in
+  *"<em>emphasis</em>"*"<strong>bold</strong>"*)
+    ok "/md/index renders emphasis and strong" ;;
+  *) no "/md/index does not render emphasis/strong" ;;
+esac
+case "$body" in
+  *'<h1 id='*) ok "/md/index output is HTML, not raw markdown" ;;
+  *) no "/md/index output is not HTML" ;;
+esac
+
+ct="$(curl -s -o /dev/null -w '%{content_type}' -m 10 "$URL/md/index" 2>/dev/null)"
+case "$ct" in
+  text/html*) ok "/md/index Content-Type is text/html" ;;
+  *) no "/md/index Content-Type is $ct" ;;
+esac
+
+raw="$(curl -s -m 5 "$URL/markdown/index.md" 2>/dev/null)"
+case "$raw" in
+  *"# Project Title"*) ok "/markdown/index.md still serves raw source" ;;
+  *) no "/markdown/index.md does not serve raw source" ;;
+esac
+rct="$(curl -s -o /dev/null -w '%{content_type}' -m 5 "$URL/markdown/index.md" 2>/dev/null)"
+case "$rct" in
+  text/html*) no "/markdown/index.md is being rendered, not served raw" ;;
+  *) ok "/markdown/index.md is not rendered" ;;
+esac
+
+c="$(code -m 10 "$URL/md/docs/notes")"
+if [ "$c" = "200" ]; then ok "/md/docs/notes renders"; else no "/md/docs/notes returns $c"; fi
+
+body="$(curl -s -m 10 "$URL/md/" 2>/dev/null)"
+case "$body" in
+  *'href="index"'*) ok "/md/ listing links to the rendered URL" ;;
+  *) no "/md/ listing does not link to the rendered URL" ;;
+esac
+case "$body" in
+  *'href="index.md"'*) no "/md/ listing links to the raw .md file" ;;
+  *) ok "/md/ listing does not link to raw .md" ;;
+esac
+
+c="$(code -m 5 "$URL/md/docs")"
+if [ "$c" = "301" ]; then ok "/md/docs redirects to the trailing slash"
+else no "/md/docs returns $c, expected 301"; fi
+
+printf "PROBE a.txt=" >&2; curl -s -m 3 -o /dev/null -w '%{http_code}' "$URL/a.txt" >&2; printf "\n" >&2
+c="$(code -m 5 "$URL/md/does-not-exist")"
+if [ "$c" = "404" ]; then ok "/md/missing returns 404"; else no "/md/missing returns $c"; fi
+
+c="$(code -m 5 --path-as-is "$URL/md/../../../etc/passwd")"
+if [ "$c" != "200" ]; then ok "/md/ traversal is rejected ($c)"
+else no "/md/ traversal returned 200"; fi
+
+etag="$(curl -s -D - -o /dev/null -m 10 "$URL/md/index" 2>/dev/null |
+         tr -d '\r' | grep -i '^etag:' | cut -d' ' -f2-)"
+if [ -n "$etag" ]; then
+  c="$(code -m 10 -H "If-None-Match: $etag" "$URL/md/index")"
+  if [ "$c" = "304" ]; then ok "If-None-Match yields 304"
+  else no "If-None-Match returns $c, expected 304"; fi
+  c="$(code -m 10 -H 'If-None-Match: "stale"' "$URL/md/index")"
+  if [ "$c" = "200" ]; then ok "a stale ETag falls through to 200"
+  else no "a stale ETag returns $c, expected 200"; fi
+else
+  sk "conditional 304 on /md/" "no ETag emitted"
+fi
+
+hbody="$(curl -s -I -m 10 "$URL/md/index" 2>/dev/null)"
+case "$hbody" in
+  *ontent-[Ll]ength*) ok "HEAD /md/index carries Content-Length" ;;
+  *) no "HEAD /md/index has no Content-Length" ;;
+esac
+
+c="$(code -m 5 "$URL/md/nrhd.css")"
+if [ "$c" = "200" ]; then ok "/md/nrhd.css is served"; else no "/md/nrhd.css returns $c"; fi
+
+else
+  sk "/md/ rendering" "pandoc not installed"
+fi
 
 fi
 

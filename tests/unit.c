@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <nrhd/mime.h>
+#include <nrhd/markdown.h>
 #include <nrhd/util.h>
 
 static int failures = 0;
@@ -380,6 +381,141 @@ static void test_if_modified_since(void)
 
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* markdown.c                                                          */
+/* ------------------------------------------------------------------ */
+
+static void test_md_map_path(void)
+{
+  cfg_t *c = NULL;
+  char out[512];
+
+  if (cfg_defaults(&c) != 0)
+    return;
+
+  /* The suffix is implicit (Q1/Q3). */
+  out[0] = '\0';
+  ok(md_map_path("/md/foo", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/foo.md") == 0, "md_map_path /md/foo");
+
+  /* An explicit .md is accepted as written, not doubled. */
+  out[0] = '\0';
+  ok(md_map_path("/md/foo.md", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/foo.md") == 0, "md_map_path /md/foo.md");
+
+  /* A trailing slash names the directory (Q7). */
+  out[0] = '\0';
+  ok(md_map_path("/md/", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown") == 0, "md_map_path /md/");
+
+  out[0] = '\0';
+  ok(md_map_path("/md", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown") == 0, "md_map_path /md");
+
+  /* Nested paths mirror nested directories (Q4). */
+  out[0] = '\0';
+  ok(md_map_path("/md/a/b", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/a/b.md") == 0, "md_map_path /md/a/b");
+
+  out[0] = '\0';
+  ok(md_map_path("/md/a/b/", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/a/b") == 0, "md_map_path /md/a/b/");
+
+  /* The configured directory is honoured (Q27). */
+  free(c->markdown.dir);
+  c->markdown.dir = xstrdup("mdsrc");
+  out[0] = '\0';
+  ok(md_map_path("/md/x", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "mdsrc/x.md") == 0, "md_map_path honours markdown.dir");
+
+  cfg_destroy(c);
+}
+
+static void test_md_map_dir_path(void)
+{
+  cfg_t *c = NULL;
+  char out[512];
+
+  if (cfg_defaults(&c) != 0)
+    return;
+
+  /* A suffix-less URL maps to the directory form. */
+  out[0] = '\0';
+  ok(md_map_dir_path("/md/docs", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/docs") == 0, "md_map_dir_path /md/docs");
+
+  /* An explicit .md is stripped, so the probe sees the directory. */
+  out[0] = '\0';
+  ok(md_map_dir_path("/md/docs.md", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/docs") == 0, "md_map_dir_path /md/docs.md");
+
+  out[0] = '\0';
+  ok(md_map_dir_path("/md/docs/", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown/docs") == 0, "md_map_dir_path /md/docs/");
+
+  out[0] = '\0';
+  ok(md_map_dir_path("/md/", c, out, sizeof(out)) == 0 &&
+     strcmp(out, "markdown") == 0, "md_map_dir_path /md/");
+
+  cfg_destroy(c);
+}
+
+static void test_md_is_request(void)
+{
+  ok(md_is_request("/md") == 1, "md_is_request /md");
+  ok(md_is_request("/md/") == 1, "md_is_request /md/");
+  ok(md_is_request("/md/foo") == 1, "md_is_request /md/foo");
+
+  /* A prefix that merely starts with /md must not match. */
+  ok(md_is_request("/mdfoo") == 0, "md_is_request /mdfoo");
+  ok(md_is_request("/markdown") == 0, "md_is_request /markdown");
+  ok(md_is_request("/") == 0, "md_is_request /");
+  ok(md_is_request(NULL) == 0, "md_is_request NULL");
+}
+
+static void test_md_strip_suffix(void)
+{
+  char a[32], b[32], c[32];
+
+  strcpy(a, "notes.md");
+  ok(md_strip_suffix(a) == 1 && strcmp(a, "notes") == 0,
+     "md_strip_suffix removes .md");
+
+  strcpy(b, "notes.txt");
+  ok(md_strip_suffix(b) == 0 && strcmp(b, "notes.txt") == 0,
+     "md_strip_suffix leaves other suffixes");
+
+  strcpy(c, "md");
+  ok(md_strip_suffix(c) == 0 && strcmp(c, "md") == 0,
+     "md_strip_suffix leaves a short name");
+}
+
+static void test_md_cache_key(void)
+{
+  struct stat st;
+  char *k1, *k2;
+
+  memset(&st, 0, sizeof(st));
+  st.st_size = 42;
+
+  k1 = md_cache_key("markdown/a.md", &st);
+  ok(k1 != NULL && strstr(k1, "markdown/a.md") != NULL,
+     "md_cache_key contains the path");
+  ok(k1 != NULL && strstr(k1, "|42") != NULL,
+     "md_cache_key contains the size");
+
+  /* A changed size must produce a different key (Q18/Q128). */
+  st.st_size = 43;
+  k2 = md_cache_key("markdown/a.md", &st);
+  ok(k1 && k2 && strcmp(k1, k2) != 0, "md_cache_key differs on size");
+
+  free(k1);
+  free(k2);
+
+  ok(md_cache_key(NULL, &st) == NULL, "md_cache_key rejects NULL path");
+}
+
 int main(void)
 {
   printf("nrhd unit tests\n");
@@ -395,6 +531,11 @@ int main(void)
   test_config();
   test_mime();
   test_if_modified_since();
+  test_md_map_path();
+  test_md_map_dir_path();
+  test_md_is_request();
+  test_md_strip_suffix();
+  test_md_cache_key();
 
   printf("%d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
