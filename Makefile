@@ -76,7 +76,14 @@ ifeq ($(NRHD_HAVE_CURL),1)
 else ifeq ($(NRHD_HAVE_CURL),0)
   HAVE_CURL := 0
 else
-  HAVE_CURL := $(curl_probe)
+  # curl_probe echoes "yes"/"no"; normalise it to 1/0 so the ifeq below
+  # matches. Comparing the probe's output directly against 1 would never
+  # match, and the curl support would stay off even when the probe said yes.
+  ifeq ($(curl_probe),yes)
+    HAVE_CURL := 1
+  else
+    HAVE_CURL := 0
+  endif
 endif
 
 ifeq ($(HAVE_CURL),1)
