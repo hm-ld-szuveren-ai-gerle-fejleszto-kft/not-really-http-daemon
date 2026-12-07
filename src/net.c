@@ -417,6 +417,12 @@ void net_fmt_peer(int fd, char *buf, size_t sz)
 /*
  * Wait for the descriptor to become readable, up to timeout_ms.
  * Returns 1 when readable, 0 on timeout, -1 on error.
+ *
+ * A caller must still treat read() == 0 as end-of-stream. On OpenBSD (and per
+ * POSIX) a socket whose peer has closed stays permanently POLLIN-ready, so
+ * poll() reports readability forever while read() keeps returning 0. Treating
+ * that as "more data to wait for" instead of "the peer is gone" is a busy-loop:
+ * the connection is never closed and the worker thread spins at 100% CPU.
  */
 static int wait_readable(int fd, int timeout_ms)
 {
@@ -783,9 +789,15 @@ static void serve_connection(int fd, int proxy_protocol, int root_fd,
         goto next_request;
       }
       if (r == 0) {
-        /* Client closed. Only an error if nothing at all arrived. */
+        /*
+         * End of stream: the peer closed the connection. On OpenBSD a socket
+         * whose peer has gone away stays POLLIN-ready forever, so returning
+         * to the wait loop here would spin at 100% CPU and never close the
+         * descriptor. Whatever was buffered belongs to a request that can no
+         * longer be completed, so the connection is closed instead.
+         */
         free(buf);
-        goto next_request;
+        goto close_connection;
       }
 
       if (len + (size_t)r > cap) {
@@ -945,6 +957,7 @@ static void serve_connection(int fd, int proxy_protocol, int root_fd,
     continue;
   }
 
+close_connection:
   close(fd);
 }
 
