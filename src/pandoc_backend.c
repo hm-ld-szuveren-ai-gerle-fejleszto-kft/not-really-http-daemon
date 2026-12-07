@@ -465,6 +465,21 @@ static int pb_subprocess_render(const char *src, size_t len,
             "-f", pb.extensions,
             "-t", "html",
             (char *)NULL);
+    /*
+     * execlp failed. The parent only sees exit status 127, which says "the
+     * exec did not happen" but not why. Write the errno to stderr before
+     * exiting so the operator (and CI) can see whether it was EACCES (a
+     * pledge violation, e.g. missing 'exec'), ENOENT (pandoc not on PATH),
+     * or ENOEXEC / a loader failure (pandoc present but its interpreter or
+     * libraries are not reachable under unveil).
+     */
+    {
+      char msg[128];
+      int n = snprintf(msg, sizeof(msg),
+                       "nrhd: pandoc exec failed: %s\n", strerror(errno));
+      if (n > 0)
+        (void)!write(STDERR_FILENO, msg, (size_t)n);
+    }
     _exit(127);
   }
 
