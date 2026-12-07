@@ -184,7 +184,8 @@ typedef struct cfg_sandbox {
   int    enabled;           /* 0 = no sandbox */
   char **pledge_promises;   /* e.g. "stdio", "rpath", "inet" */
   size_t npromises;
-  char **unveil_paths;      /* paths to unveil, read-only */
+  char **unveil_paths;      /* paths to unveil */
+  char **unveil_perms;      /* per-path permissions, "r" or "rx"; NULL = "r" */
   size_t nunveil;
 } cfg_sandbox_t;
 

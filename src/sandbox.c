@@ -125,15 +125,19 @@ int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
      */
     for (i = 0; i < cfg->sandbox.nunveil; i++) {
       const char *p = cfg->sandbox.unveil_paths[i];
+      const char *perm = cfg->sandbox.unveil_perms
+                       ? cfg->sandbox.unveil_perms[i] : NULL;
 
       if (!p || !*p)
         continue;
-      if (unveil(p, "r") != 0) {
-        log_warn("unveil(%s, \"r\") failed: %s; continuing without it",
-                 p, strerror(errno));
+      if (!perm || !*perm)
+        perm = "r";
+      if (unveil(p, perm) != 0) {
+        log_warn("unveil(%s, \"%s\") failed: %s; continuing without it",
+                 p, perm, strerror(errno));
         continue;
       }
-      log_info("unveiled %s read-only", p);
+      log_info("unveiled %s (%s)", p, perm);
     }
 
     /* Finalize unveil: no more paths can be added after this. */

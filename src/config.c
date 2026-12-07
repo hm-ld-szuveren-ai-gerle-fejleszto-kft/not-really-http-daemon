@@ -1627,6 +1627,7 @@ static void cfg_init_defaults(cfg_t *c)
         xstrdup(dflt_promises[pi]);
   }
   c->sandbox.unveil_paths = NULL;
+  c->sandbox.unveil_perms = NULL;
   c->sandbox.nunveil = 0;
 
   /*
@@ -1694,6 +1695,7 @@ void cfg_free(cfg_t *c)
   free_strv(c->compression.types, c->compression.ntypes);
   free_strv(c->sandbox.pledge_promises, c->sandbox.npromises);
   free_strv(c->sandbox.unveil_paths, c->sandbox.nunveil);
+  free_strv(c->sandbox.unveil_perms, c->sandbox.nunveil);
   free(c->markdown.dir);
   free(c->markdown.pandoc);
   free(c->markdown.extensions);
@@ -1994,19 +1996,26 @@ void cfg_markdown_resolve(cfg_t *c)
       if (!already) {
         char **nv = realloc(c->sandbox.unveil_paths,
                             (c->sandbox.nunveil + 2) * sizeof(char *));
-        if (nv) {
+        char **pv = realloc(c->sandbox.unveil_perms,
+                            (c->sandbox.nunveil + 2) * sizeof(char *));
+        if (nv && pv) {
           c->sandbox.unveil_paths = nv;
+          c->sandbox.unveil_perms = pv;
           c->sandbox.unveil_paths[c->sandbox.nunveil] = xstrdup(pandoc_dir);
+          /*
+           * "rx", not "r": unveil("r") on a directory grants read but not
+           * search, and execve needs to traverse the directory to reach the
+           * binary. Without "x" the exec fails with EACCES even though the
+           * binary itself is executable and listed.
+           */
+          c->sandbox.unveil_perms[c->sandbox.nunveil] = xstrdup("rx");
           c->sandbox.nunveil++;
 
           /*
            * Also unveil the dynamic loader's directory. On OpenBSD a
            * dynamically-linked binary is loaded by /usr/libexec/ld.so, and
-           * unveil blocks it unless that path is exposed too — execlp then
-           * fails with EACCES ("Permission denied") even though the binary
-           * itself is executable and its directory is unveiled. pandoc's
-           * PLIST ships no shared libraries (it is statically linked), so
-           * the loader is the only other path the exec needs.
+           * unveil blocks it unless that path is exposed too. Same "rx"
+           * reasoning applies.
            */
           {
             const char *loader_dir = "/usr/libexec";
@@ -2022,6 +2031,7 @@ void cfg_markdown_resolve(cfg_t *c)
             if (!dup) {
               c->sandbox.unveil_paths[c->sandbox.nunveil] =
                 xstrdup(loader_dir);
+              c->sandbox.unveil_perms[c->sandbox.nunveil] = xstrdup("rx");
               c->sandbox.nunveil++;
             }
           }
@@ -2311,14 +2321,22 @@ static int apply_node(cfg_t *c, const cfg_node_t *n)
   if (strcmp(n->path, "sandbox.unveil_paths") == 0) {
     size_t i;
     free_strv(c->sandbox.unveil_paths, c->sandbox.nunveil);
+  free_strv(c->sandbox.unveil_perms, c->sandbox.nunveil);
     c->sandbox.unveil_paths =
       calloc(n->u.list.n ? n->u.list.n : 1, sizeof(char *));
+    c->sandbox.unveil_perms =
+      calloc(n->u.list.n ? n->u.list.n : 1, sizeof(char *));
     c->sandbox.nunveil = 0;
-    if (!c->sandbox.unveil_paths)
+    if (!c->sandbox.unveil_paths || !c->sandbox.unveil_perms)
       return -1;
-    for (i = 0; i < n->u.list.n; i++)
-      c->sandbox.unveil_paths[c->sandbox.nunveil++] =
+    for (i = 0; i < n->u.list.n; i++) {
+      c->sandbox.unveil_paths[c->sandbox.nunveil] =
         xstrdup(n->u.list.v[i]->u.s ? n->u.list.v[i]->u.s : "");
+      /* Operator-listed paths are read-only; the markdown feature adds
+       * "rx" paths itself (see cfg_markdown_resolve). */
+      c->sandbox.unveil_perms[c->sandbox.nunveil] = xstrdup("r");
+      c->sandbox.nunveil++;
+    }
     return 0;
   }
 
