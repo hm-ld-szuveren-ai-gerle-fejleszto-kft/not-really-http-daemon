@@ -516,6 +516,11 @@ child that accepts JSON over loopback HTTP, and falls back to `pandoc -f
 markdown -t html` per request when that is unavailable. A pandoc-server that
 cannot start therefore costs speed, not availability.
 
+The pandoc-server path needs libcurl at build time. On OpenBSD the curl
+package installs a versioned shared library with no unversioned symlink, so
+the CI creates `libcurl.so -> libcurl.so.N` before building; without that,
+`-lcurl` does not link and /md/ uses the subprocess path instead.
+
 Enabling
 
   markdown = { enabled = true }
