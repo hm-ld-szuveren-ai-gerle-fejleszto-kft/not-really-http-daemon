@@ -580,6 +580,8 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
   compress_mode_t cmode;
   int use_gz = 0;
   int gz_fd = -1;
+  buf_t gz_buf;
+  int use_gz_buf = 0;
 
   if (!cfg || !st || !req || !resp)
     return -1;
@@ -645,6 +647,31 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
     }
   }
 
+  /*
+   * On-the-fly gzip (Q116/Q117). compress_decide() has already applied the
+   * type and size rules; what is left is to actually produce the bytes. The
+   * file is read from a private descriptor rather than the caller's, because
+   * the caller's descriptor is positioned by the range logic below and would
+   * be left mid-file for the next request on this connection.
+   *
+   * A failure here is not fatal: the response falls back to serving the
+   * original uncompressed, which is what a client that did not advertise
+   * gzip would have received anyway.
+   */
+  if (cmode == NRHD_COMP_GZIP_ONTHEFLY && fd >= 0) {
+    int src = dup(fd);
+    if (src >= 0) {
+      buf_init(&gz_buf);
+      if (compress_gzip_fd(src, &gz_buf) == 0 && gz_buf.p) {
+        use_gz_buf = 1;
+        total = (long long)gz_buf.len;
+      } else {
+        buf_free(&gz_buf);
+      }
+      close(src);
+    }
+  }
+
   /* ---- Range (RFC 9110 §14, Q97/TB1) ---- */
   range_rc = 0;
   if (!is_head && req->range && total > 0) {
@@ -680,7 +707,7 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
   http_resp_set_vary_accept_encoding(resp);
   http_resp_add_header(resp, "Accept-Ranges", "bytes");
 
-  if (use_gz) {
+  if (use_gz || use_gz_buf) {
     http_resp_set_content_encoding(resp, "gzip");
   }
 
@@ -692,7 +719,16 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
   }
 
   /* ---- body ---- */
-  if (use_gz && gz_fd >= 0) {
+  if (use_gz_buf) {
+    /*
+     * On-the-fly gzip. The buffer is heap memory owned by the response: the
+     * connection driver free()s resp.body after the write, which is exactly
+     * the ownership http_resp_set_body() documents.
+     */
+    http_resp_set_body(resp, gz_buf.p, gz_buf.len);
+    gz_buf.p = NULL;
+    gz_buf.len = gz_buf.cap = 0;
+  } else if (use_gz && gz_fd >= 0) {
     http_resp_set_body_fd(resp, gz_fd, rstart, rend + 1);
   } else if (fd >= 0) {
     http_resp_set_body_fd(resp, fd, rstart, rend + 1);
@@ -703,5 +739,6 @@ int serve_file(int root_fd, const cfg_t *cfg, const char *rel, int fd,
 
   (void)cmode;
   free(gz_path);
+  buf_free(&gz_buf);
   return 0;
 }
