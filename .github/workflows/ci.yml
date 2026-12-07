@@ -201,6 +201,12 @@ jobs:
             # The exact command the Makefile's probe runs, with its variables:
             cc $(curl-config --cflags) $(curl-config --libs) /tmp/probe2.c -o /dev/null 2>&1 \
               && echo 'probe3 (makefile probe): OK' || echo 'probe3 (makefile probe): FAIL'
+            # Print the probe value the Makefile actually computed, so a
+            # discrepancy between the manual probe (OK) and the build (no)
+            # is visible. gmake -pn prints variable assignments without
+            # running the build.
+            echo '--- makefile curl_probe ---'
+            gmake -pn 2>/dev/null | grep -E '^curl_probe|^HAVE_CURL|^CURL_CFLAGS|^CURL_LIBS' || true
             gmake
             gmake check
             gmake release
