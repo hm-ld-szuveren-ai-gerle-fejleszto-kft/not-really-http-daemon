@@ -430,6 +430,7 @@ static int pb_subprocess_render(const char *src, size_t len,
   int rc = -1;
   long deadline_ms;
   int killed = 0;
+  int status = 0;
 
   if (oversized)
     *oversized = 0;
@@ -541,7 +542,6 @@ static int pb_subprocess_render(const char *src, size_t len,
   /* Q102: reap the child. waitpid with WNOHANG first so a child that has
    * already exited is collected without blocking on one that has not. */
   {
-    int status;
     pid_t w;
     int tries = 0;
 
@@ -564,6 +564,23 @@ static int pb_subprocess_render(const char *src, size_t len,
   if (oversized && *oversized) {
     rc = -1;
   } else if (acc.len == 0) {
+    /*
+     * pandoc produced no output. Say why, if we can: a non-zero exit status
+     * means pandoc ran and failed (bad flags, missing data file, sandbox
+     * violation), while a signal means it was killed. Without this the only
+     * symptom is an empty render and a 500, which is very hard to diagnose
+     * from the outside — exactly the OpenBSD /md/ failure.
+     */
+    if (WIFEXITED(status)) {
+      int code = WEXITSTATUS(status);
+      if (code != 0)
+        log_warn("markdown: pandoc subprocess exited with status %d", code);
+      else
+        log_warn("markdown: pandoc subprocess produced no output");
+    } else if (WIFSIGNALED(status)) {
+      log_warn("markdown: pandoc subprocess killed by signal %d",
+               WTERMSIG(status));
+    }
     rc = -1;
   } else {
     acc.p[acc.len] = '\0';
