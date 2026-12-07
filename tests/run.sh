@@ -90,11 +90,14 @@ root = $ROOT
 threads = 64
 listener.test = { bind = 127.0.0.1, port = $PORT }
 limits = { read_timeout = 5s, keepalive_timeout = 1s }
-log = { level = error, access = stdout, format = combined, error = stdout }
+log = { level = ${NRHD_TEST_LOGLEVEL:-error}, access = stdout, format = combined, error = stdout }
 markdown = { enabled = true }
 EOF
 
-"$BIN" -c "$CONF" >/dev/null 2>&1 &
+# The server's own output goes to a file rather than /dev/null: when a run
+# fails, the server log is usually the only place that says why. The file is
+# printed by the failure summary below.
+"$BIN" -c "$CONF" > "$ROOT/server.log" 2>&1 &
 SRV_PID=$!
 
 # Wait for the listener to come up, with a hard bound so the suite cannot
@@ -390,6 +393,16 @@ fi
 # ---------------------------------------------------------------------------
 
 printf '\n%d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+
+# When anything failed, the server's own log is the first place to look. It
+# is small (the suite's config logs at error level), so dumping it inline is
+# cheaper than downloading an artifact and it lands next to the failures that
+# prompted it.
+if [ "$fail" -gt 0 ] && [ -f "$ROOT/server.log" ]; then
+  printf '\n--- server log (%s) ---\n' "$ROOT/server.log"
+  tail -40 "$ROOT/server.log"
+  printf -- '--- end server log ---\n'
+fi
 
 # A skipped network assertion is not a pass. Once the transport vertical
 # lands and the server serves, these all run for real and this stops firing.

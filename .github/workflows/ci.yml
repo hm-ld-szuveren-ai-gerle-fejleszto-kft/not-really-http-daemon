@@ -177,3 +177,10 @@ jobs:
             gmake check
             gmake release
             gmake checksec
+            # Diagnostics for the /md/ failures: rerun the suite with the
+            # server logging at debug level and dump its log. The suite now
+            # writes the server log to build/_fixture/server.log and prints
+            # the tail on failure; this makes that land in the job log.
+            NRHD_TEST_PORT=18090 NRHD_TEST_LOGLEVEL=debug sh tests/run.sh || true
+            echo '--- server log (debug run) ---'
+            tail -60 build/_fixture/server.log || true
