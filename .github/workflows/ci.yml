@@ -128,7 +128,9 @@ jobs:
         with:
           release: "8"
           prepare: |
-            pkg_add gmake zlib curl curl-dev pandoc
+            # zlib is part of the OpenBSD base system; libcurl headers ship with the
+            # curl package itself (there is no separate curl-dev on OpenBSD).
+            pkg_add gmake curl pandoc
           run: |
             gmake
             gmake check

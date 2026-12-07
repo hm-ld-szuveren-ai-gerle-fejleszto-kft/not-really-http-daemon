@@ -193,7 +193,7 @@ const cfg_key_t cfg_schema[] = {
     "per-render timeout for both the server and subprocess paths", 0 },
   { "markdown.extensions",        "str",
     "\"markdown+pipe_tables+footnotes+strikeout+autolink_bare_uris"
-    "+header_attributes+fenced_code_attributes+table_attributes"
+    "+header_attributes+fenced_code_attributes"
     "+link_attributes\"", "",
     "pandoc -f argument", 0 },
   { "markdown.stylesheet",        "str",   "\"\"",          "",
@@ -1619,7 +1619,7 @@ static void cfg_init_defaults(cfg_t *c)
   c->markdown.pandoc_timeout_ms = 10000;
   c->markdown.extensions = xstrdup(
     "markdown+pipe_tables+footnotes+strikeout+autolink_bare_uris"
-    "+header_attributes+fenced_code_attributes+table_attributes"
+    "+header_attributes+fenced_code_attributes"
     "+link_attributes");
   c->markdown.stylesheet = xstrdup("");
   c->markdown.lang = xstrdup("en");

@@ -327,7 +327,6 @@ c="$(code -m 5 "$URL/md/docs")"
 if [ "$c" = "301" ]; then ok "/md/docs redirects to the trailing slash"
 else no "/md/docs returns $c, expected 301"; fi
 
-printf "PROBE a.txt=" >&2; curl -s -m 3 -o /dev/null -w '%{http_code}' "$URL/a.txt" >&2; printf "\n" >&2
 c="$(code -m 5 "$URL/md/does-not-exist")"
 if [ "$c" = "404" ]; then ok "/md/missing returns 404"; else no "/md/missing returns $c"; fi
 

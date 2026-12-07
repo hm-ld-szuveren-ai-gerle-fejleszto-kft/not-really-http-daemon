@@ -548,6 +548,9 @@ Notes on individual keys
 
   extensions   Passed to pandoc as the -f argument, identically on both the
                server and subprocess paths so the two render the same way.
+               The default list deliberately stops short of pandoc 3.8's
+               table_attributes: pandoc rejects an unknown extension outright
+               rather than ignoring it, and distributions still ship 3.7.
 
   stylesheet   "" serves the built-in stylesheet at /md/nrhd.css. "none"
                removes the link entirely. A real file named nrhd.css in the

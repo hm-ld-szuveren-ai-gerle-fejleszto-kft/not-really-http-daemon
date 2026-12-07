@@ -511,8 +511,15 @@ static int write_fd_body(int body_fd, int fd, const http_resp_t *r,
        * a long long* is a type error GCC rejects under -Werror even though
        * clang tolerates it.
        */
+      /*
+       * Argument order matters and is the reverse of what it looks like:
+       * sendfile(2) is sendfile(out_fd, in_fd, offset, count) — the socket
+       * first, the file second. Swapping them sends the socket's bytes into
+       * the file descriptor and hangs or errors out; macOS was unaffected
+       * because its sendfile takes the file first.
+       */
       off_t so = (off_t)off;
-      ssize_t sent = sendfile(body_fd, fd, &so, want);
+      ssize_t sent = sendfile(fd, body_fd, &so, want);
       if (sent < 0) {
         if (errno == EINTR)
           continue;

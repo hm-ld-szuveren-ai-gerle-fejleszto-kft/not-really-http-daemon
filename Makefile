@@ -49,10 +49,17 @@ endif
 # `shell'". The probe source needs '#include', so the '#' is written as the
 # octal escape \043 and printf expands it. That keeps the source out of make's
 # comment syntax without any string surgery.
+#
+# The second attempt adds /usr/local/include: OpenBSD's ports tree installs
+# libcurl headers there and the base clang does not search that directory by
+# default, so a plain probe fails even though the library is present.
 curl_probe := $(shell printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' \
                  > /tmp/nrhd_curl_probe.c 2>/dev/null; \
                  $(CC) $(CURL_CFLAGS) -c /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
-                 && echo yes || echo no)
+                 && echo yes \
+                 || { $(CC) $(CURL_CFLAGS) -I/usr/local/include \
+                       -c /tmp/nrhd_curl_probe.c -o /dev/null 2>/dev/null \
+                      && echo yes || echo no; })
 
 ifeq ($(NRHD_HAVE_CURL),1)
   ifneq ($(curl_probe),yes)
@@ -66,6 +73,11 @@ else
 endif
 
 ifeq ($(HAVE_CURL),1)
+  # If the default include path did not find curl/curl.h but /usr/local/include
+  # did (OpenBSD ports layout), the real build needs the same -I.
+  ifneq ($(shell $(CC) $(CURL_CFLAGS) -E -include curl/curl.h /dev/null >/dev/null 2>&1 && echo yes),yes)
+    CURL_CFLAGS += -I/usr/local/include
+  endif
   CFLAGS  += $(CURL_CFLAGS)
   LDFLAGS += $(CURL_LIBS)
   NRHD_DEFINES := -DNRHD_HAVE_CURL=1
