@@ -707,7 +707,21 @@ int pb_render(const char *src, size_t len, char **out, size_t *out_len,
   }
 #endif
 
-  return pb_subprocess_render(src, len, out, out_len, oversized);
+  {
+    int rc = pb_subprocess_render(src, len, out, out_len, oversized);
+
+    if (rc != 0) {
+      /*
+       * Both backends failed. Say so, once per failure, with the reason the
+       * subprocess path would have given. Without this a render failure is
+       * invisible: the entry is marked failed, the client gets a 500, and the
+       * server log has nothing in it.
+       */
+      log_warn("markdown: render failed (server and subprocess both "
+               "unavailable); is pandoc installed and on PATH?");
+    }
+    return rc;
+  }
 }
 
 int pb_acquire_subprocess(long wait_ms)
