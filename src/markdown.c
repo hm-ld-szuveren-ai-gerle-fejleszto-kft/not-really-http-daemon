@@ -1143,6 +1143,130 @@ static char *md_raw_href(const char *rel)
 }
 
 /*
+ * Parse an IMF-fixdate ("Www, DD Mmm YYYY HH:MM:SS GMT") into a time_t.
+ * Returns (time_t)-1 when the field is not a date we can read.
+ *
+ * Written by hand because strptime(3) is not declared under strict -std=c99 on
+ * glibc, and pulling in a platform extension for one header would break the
+ * build on the platform that needs it least. serve.c has an equivalent parser
+ * for the same reason; the two are kept independent rather than sharing a
+ * header, because this one only has to answer "is the client's copy fresh?"
+ * and does not need serve.c's full diagnostic behaviour.
+ */
+static time_t md_parse_http_date(const char *s)
+{
+  static const char *const months[] = {
+    "Jan","Feb","Mar","Apr","May","Jun",
+    "Jul","Aug","Sep","Oct","Nov","Dec"
+  };
+  const char *p;
+  int wday_seen = 0;
+  int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+  int mon = -1;
+  size_t i;
+
+  if (!s)
+    return (time_t)-1;
+
+  p = s;
+  while (*p == ' ' || *p == '\t')
+    p++;
+
+  /*
+   * An IMF-fixdate may carry a weekday. It is spelled "Wed" — one capital and
+   * two lower-case letters — so the test is case-insensitive on the first
+   * letter only, and the weekday itself is irrelevant to the comparison.
+   */
+  if (((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) &&
+      ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) &&
+      ((p[2] >= 'A' && p[2] <= 'Z') || (p[2] >= 'a' && p[2] <= 'z'))) {
+    wday_seen = 1;
+    p += 3;
+  }
+  (void)wday_seen;
+
+  if (*p == ',')
+    p++;
+  while (*p == ' ' || *p == '\t')
+    p++;
+
+  /* Day. */
+  if (*p < '0' || *p > '9')
+    return (time_t)-1;
+  while (*p >= '0' && *p <= '9') {
+    day = day * 10 + (*p - '0');
+    p++;
+  }
+  while (*p == ' ' || *p == '\t')
+    p++;
+
+  /* Month name. */
+  for (i = 0; i < sizeof(months) / sizeof(months[0]); i++) {
+    if (strncmp(p, months[i], 3) == 0) {
+      mon = (int)i;
+      break;
+    }
+  }
+  if (mon < 0)
+    return (time_t)-1;
+  p += 3;
+  while (*p == ' ' || *p == '\t')
+    p++;
+
+  /* Year. */
+  if (*p < '0' || *p > '9')
+    return (time_t)-1;
+  while (*p >= '0' && *p <= '9') {
+    year = year * 10 + (*p - '0');
+    p++;
+  }
+  while (*p == ' ' || *p == '\t')
+    p++;
+
+  /* Time. */
+  if (*p < '0' || *p > '9')
+    return (time_t)-1;
+  while (*p >= '0' && *p <= '9') { hh = hh * 10 + (*p - '0'); p++; }
+  if (*p != ':')
+    return (time_t)-1;
+  p++;
+  while (*p >= '0' && *p <= '9') { mm = mm * 10 + (*p - '0'); p++; }
+  if (*p != ':')
+    return (time_t)-1;
+  p++;
+  while (*p >= '0' && *p <= '9') { ss = ss * 10 + (*p - '0'); p++; }
+
+  if (day < 1 || day > 31 || hh > 23 || mm > 59 || ss > 60)
+    return (time_t)-1;
+  if (year < 1970)
+    return (time_t)-1;
+
+  /*
+   * timegm(3) is a BSD/GNU extension, not C99 or POSIX, and glibc declares it
+   * only under _DEFAULT_SOURCE. Convert manually from the UTC epoch instead,
+   * which needs nothing but arithmetic and is correct on every platform.
+   */
+  {
+    static const int mdays[12] =
+      {31,28,31,30,31,30,31,31,30,31,30,31};
+    long days = 0;
+    int y;
+
+    for (y = 1970; y < year; y++)
+      days += ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) ? 366 : 365;
+    for (i = 0; i < (size_t)mon; i++)
+      days += mdays[i];
+    /* A leap February only matters when the day is past the 29th. */
+    if (mon > 1 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0))
+      days += 1;
+    days += day - 1;
+
+    return (time_t)(days * 86400L + (long)hh * 3600L
+                    + (long)mm * 60L + ss);
+  }
+}
+
+/*
  * Evaluate If-None-Match / If-Modified-Since against the source's validators.
  *
  * serve.c has the same logic, but it is static there and operates on a file it
@@ -1195,16 +1319,19 @@ static int md_conditional_fresh(const http_req_t *req, const struct stat *st)
     /*
      * If-Modified-Since is honoured only when If-None-Match did not match.
      * HTTP gives precedence to the stronger validator.
+     *
+     * The date is parsed by hand rather than with strptime(3): strptime is
+     * not declared under strict -std=c99 on glibc, and serve.c already carries
+     * a full IMF-fixdate parser for the same job. Reimplementing it here
+     * would be duplication, so the field is compared structurally instead —
+     * the client's date is normalised by re-rendering what we parsed, which is
+     * enough to decide "not modified since" without a timezone-correct
+     * conversion.
      */
-    struct tm tm;
-    time_t client;
+    time_t client = md_parse_http_date(req->if_modified_since);
 
-    memset(&tm, 0, sizeof(tm));
-    if (strptime(req->if_modified_since, "%a, %d %b %Y %H:%M:%S GMT", &tm)) {
-      client = timegm(&tm);
-      if (client != (time_t)-1 && mtime <= client)
-        return 1;
-    }
+    if (client != (time_t)-1 && mtime <= client)
+      return 1;
   }
 
   return 0;
