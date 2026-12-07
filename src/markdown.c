@@ -932,8 +932,26 @@ static char *md_display_name(const char *rel)
   base = strrchr(copy, '/');
   base = base ? base + 1 : copy;
   md_strip_suffix(base);
-  if (!*base)
-    strcpy(base, "index");
+  if (!*base) {
+    /*
+     * The last component is empty (the path ended in "/" or was a bare
+     * suffix). Replace it with "index". The copy was sized for the original
+     * path, which may be shorter than "index" plus the prefix before base,
+     * so a strcpy here can write past the allocation. Rebuild with enough
+     * room instead.
+     */
+    size_t prefix = (size_t)(base - copy);
+    char *grown = xmalloc(prefix + 6);   /* prefix + "index" + NUL */
+
+    if (!grown) {
+      free(copy);
+      return NULL;
+    }
+    memcpy(grown, copy, prefix);
+    memcpy(grown + prefix, "index", 6);
+    free(copy);
+    return grown;
+  }
   return copy;   /* caller frees the copy via the returned pointer's base */
 }
 
