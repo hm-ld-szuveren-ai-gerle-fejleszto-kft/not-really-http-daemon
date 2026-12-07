@@ -161,7 +161,6 @@ jobs:
   openbsd:
     runs-on: ubuntu-latest
     name: OpenBSD (QEMU)
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - name: Build & test in OpenBSD
@@ -174,32 +173,17 @@ jobs:
             pkg_add gmake curl pandoc
           run: |
             gmake
-            # The suite is allowed to fail here: this job is diagnostic while
-            # the /md/ failures under QEMU+pledge are being worked out, and a
-            # hard stop would hide the run that explains them.
-            gmake check || true
+            gmake check
             gmake release
             gmake checksec
-            # Diagnostics for the /md/ failures: rerun the suite with the
-            # server logging at debug level and dump its log. The suite now
-            # writes the server log to build/_fixture/server.log and prints
-            # the tail on failure; this makes that land in the job log.
-            NRHD_TEST_PORT=18090 NRHD_TEST_LOGLEVEL=debug sh tests/run.sh || true
-            echo '--- server log (debug run) ---'
-            tail -80 build/_fixture/server.log || true
-            # Also show what the environment actually has, since the /md/
-            # path depends on pandoc and (optionally) libcurl being present.
+            # The suite writes the server log to build/_fixture/server.log and
+            # prints its tail on failure; dump it here too so a failure lands
+            # in the job log even if the suite's own summary is truncated.
+            echo '--- server log ---'
+            tail -60 build/_fixture/server.log 2>/dev/null || true
+            # Environment report: the /md/ path depends on pandoc, and the
+            # libcurl probe decides whether pandoc-server or the subprocess
+            # fallback is used. Both are worth seeing when something regresses.
             echo '--- environment ---'
             command -v pandoc && pandoc --version | head -1 || echo 'pandoc: absent'
-            ls /usr/local/include/curl/curl.h /usr/include/curl/curl.h 2>/dev/null || echo 'curl headers: not found'
-            pkg_info -Q curl 2>/dev/null | head -2 || true
-            # The libcurl probe decides whether /md/ uses pandoc-server or the
-            # subprocess fallback. Show exactly what it sees, because a probe
-            # that says "no" while the headers are present is the bug.
-            echo '--- curl probe ---'
-            command -v curl-config && curl-config --cflags && curl-config --libs || echo 'curl-config: absent'
-            ls -la /usr/local/lib/libcurl.* /usr/lib/libcurl.* 2>/dev/null || echo 'libcurl: not found'
-            printf '\043include <curl/curl.h>\nint main(void){return 0;}\n' > /tmp/probe.c
-            cc -c /tmp/probe.c -o /dev/null 2>&1 && echo 'probe plain: OK' || echo 'probe plain: FAIL'
-            cc -I/usr/local/include -c /tmp/probe.c -o /dev/null 2>&1 && echo 'probe -I/usr/local/include: OK' || echo 'probe -I/usr/local/include: FAIL'
-            cc -I/usr/local/include /tmp/probe.c -lcurl -o /tmp/probe.bin 2>&1 && echo 'probe link: OK' || echo 'probe link: FAIL'
+            command -v curl-config && curl-config --libs || echo 'curl-config: absent'
