@@ -92,9 +92,8 @@ ifeq ($(HAVE_CURL),1)
   ifneq ($(shell $(CC) $(CURL_CFLAGS) -E -include curl/curl.h /dev/null >/dev/null 2>&1 && echo yes),yes)
     CURL_CFLAGS += -I/usr/local/include
   endif
-  CFLAGS  += $(CURL_CFLAGS)
+  CFLAGS  += $(CURL_CFLAGS) -DNRHD_HAVE_CURL=1 -Ithird_party/cJSON
   LDFLAGS += $(CURL_LIBS)
-  NRHD_DEFINES := -DNRHD_HAVE_CURL=1
 endif
 
 # ---------------------------------------------------------------------------
