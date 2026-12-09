@@ -147,16 +147,18 @@ jobs:
   # OpenBSD: QEMU job, builds with hardening, runs the suite under it,
   # tests pledge/unveil enforcement. Non-gating initially until stable.
   #
-  # Known limitation, why this job stays non-gating: the suite's test config
-  # leaves the sandbox at its default (pledge/unveil enabled, unveil limited
-  # to the document root), and pandoc lives outside that root, so the
-  # /md/ rendering assertions fail here — the pandoc exec is not visible
-  # under unveil, and under QEMU emulation pandoc's startup is slow enough
-  # to hold workers past the render timeout. The libcurl probe also finds no
-  # headers on OpenBSD, so rendering falls back to per-request subprocesses.
-  # Fixing this properly means either unveiling pandoc's directory when
-  # markdown is enabled, or a test config that adjusts the sandbox; both need
-  # a real OpenBSD environment to verify against.
+  # The suite's fixture sets sandbox.enabled = false for its main phase, so
+  # the /md/ rendering assertions are no longer tripped by unveil hiding
+  # pandoc from the server: they run, and they render. The sandbox itself is
+  # exercised by the suite's own sandbox phase, which starts a second server
+  # with the sandbox on and asserts it applies and still serves.
+  #
+  # What still keeps this job non-gating is QEMU, not the sandbox: pandoc's
+  # startup under emulation is slow enough to hold workers past the render
+  # timeout, and the libcurl probe finds no headers on OpenBSD, so rendering
+  # falls back to per-request subprocesses. Both are properties of running
+  # OpenBSD under an emulator on x86 CI hardware, and neither can be
+  # addressed without a real OpenBSD environment to verify against.
   # ---------------------------------------------------------------------------
   openbsd:
     runs-on: ubuntu-latest
@@ -215,6 +217,12 @@ jobs:
   #   llvm19    — ports LLVM, whose compiler-rt carries the ASan runtime kept in
   #               step with the LLVM release. Preferred over base clang when
   #               installed; the build falls back to base clang without it.
+  #
+  # The suite's fixture sets sandbox.enabled = false, so the /md/ assertions
+  # render here rather than failing against capability mode, and a separate
+  # phase inside the suite starts a second server with Capsicum on to prove
+  # the sandbox is still applied and still serves. Both halves are covered;
+  # see tests/run.sh for why the main phase cannot run inside capability mode.
   # ---------------------------------------------------------------------------
   freebsd:
     runs-on: ubuntu-latest
