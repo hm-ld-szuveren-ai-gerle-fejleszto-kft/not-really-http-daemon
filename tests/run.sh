@@ -115,6 +115,20 @@ listener.test = { bind = 127.0.0.1, port = $PORT }
 limits = { read_timeout = 5s, keepalive_timeout = 1s }
 log = { level = ${NRHD_TEST_LOGLEVEL:-error}, access = stdout, format = combined, error = stdout }
 markdown = { enabled = true }
+; Stated explicitly, never left to the default. sandbox.enabled defaults to
+; true on every platform, so this file used to run the suite inside the
+; platform sandbox whether it asked for that or not — and on FreeBSD, where
+; the sandbox is Capsicum, that broke the run in two ways. An
+; ASan-instrumented binary aborts inside capability mode, and the /md/
+; assertions need exec() and connect(), which capability mode denies. Naming
+; the value here makes the suite's dependency on the sandbox being off
+; visible in the file that creates it, rather than inherited from a default
+; three files away.
+;
+; The sandbox is still exercised: the "Sandbox self-test" phase below starts a
+; second server with it on and asserts that it enters the sandbox and still
+; serves. See the comment there for why the main phase runs without it.
+sandbox.enabled = false
 EOF
 
 # The server's own output goes to a file rather than /dev/null: when a run
@@ -297,47 +311,41 @@ case "$body" in
 esac
 
 # ---------------------------------------------------------------------------
-# /md/ markdown rendering
+# /md/ markdown
 #
-# Conditional on pandoc being present: without it the feature is off, /md/ 404s
-# by design, and asserting anything else would be asserting a bug.
+# Split in two, because "the sandbox is on" disables exactly one of these
+# halves and leaving them together is what produced eleven failures that were
+# not bugs.
+#
+#   Routing. Which URLs exist, what they redirect to, what they 404 on, what
+#   the listing links to. This is path logic in the server; pandoc is not
+#   involved, and every one of these assertions holds with the sandbox on.
+#
+#   Rendering. Running pandoc over a .md file and checking the HTML it
+#   produced. Under the platform sandbox this cannot happen: capability mode
+#   denies exec() and connect(), which are the two things a pandoc render
+#   needs. src/sandbox.c says so at startup and names sandbox.enabled = false
+#   as the way to keep /md/ working. Failing these assertions would be
+#   asserting that a documented limitation is a bug.
+#
+# So the routing half always runs when pandoc is present, and the rendering
+# half is skipped with a reason whenever the sandbox is on. On Linux, macOS
+# and OpenBSD-without-pledge the sandbox is a no-op for rendering purposes
+# and this section behaves exactly as it did before.
+#
+# SANDBOXED is read from the config the suite wrote, not from uname: the
+# sandbox is a no-op on some platforms and real on others, and the config is
+# the one place that says which was asked for.
 # ---------------------------------------------------------------------------
+if grep -q '^sandbox.enabled = false$' "$CONF"; then
+  SANDBOXED=0
+else
+  SANDBOXED=1
+fi
+
 if command -v pandoc >/dev/null 2>&1; then
 
-body="$(curl -s -m 10 "$URL/md/index" 2>/dev/null)"
-case "$body" in
-  *"<title>Project Title</title>"*) ok "/md/index title comes from the H1" ;;
-  *) no "/md/index title is not the H1" ;;
-esac
-case "$body" in
-  *"<em>emphasis</em>"*"<strong>bold</strong>"*)
-    ok "/md/index renders emphasis and strong" ;;
-  *) no "/md/index does not render emphasis/strong" ;;
-esac
-case "$body" in
-  *'<h1 id='*) ok "/md/index output is HTML, not raw markdown" ;;
-  *) no "/md/index output is not HTML" ;;
-esac
-
-ct="$(curl -s -o /dev/null -w '%{content_type}' -m 10 "$URL/md/index" 2>/dev/null)"
-case "$ct" in
-  text/html*) ok "/md/index Content-Type is text/html" ;;
-  *) no "/md/index Content-Type is $ct" ;;
-esac
-
-raw="$(curl -s -m 5 "$URL/markdown/index.md" 2>/dev/null)"
-case "$raw" in
-  *"# Project Title"*) ok "/markdown/index.md still serves raw source" ;;
-  *) no "/markdown/index.md does not serve raw source" ;;
-esac
-rct="$(curl -s -o /dev/null -w '%{content_type}' -m 5 "$URL/markdown/index.md" 2>/dev/null)"
-case "$rct" in
-  text/html*) no "/markdown/index.md is being rendered, not served raw" ;;
-  *) ok "/markdown/index.md is not rendered" ;;
-esac
-
-c="$(code -m 10 "$URL/md/docs/notes")"
-if [ "$c" = "200" ]; then ok "/md/docs/notes renders"; else no "/md/docs/notes returns $c"; fi
+# --- routing: holds with or without the sandbox -----------------------------
 
 body="$(curl -s -m 10 "$URL/md/" 2>/dev/null)"
 case "$body" in
@@ -360,6 +368,55 @@ c="$(code -m 5 --path-as-is "$URL/md/../../../etc/passwd")"
 if [ "$c" != "200" ]; then ok "/md/ traversal is rejected ($c)"
 else no "/md/ traversal returned 200"; fi
 
+raw="$(curl -s -m 5 "$URL/markdown/index.md" 2>/dev/null)"
+case "$raw" in
+  *"# Project Title"*) ok "/markdown/index.md still serves raw source" ;;
+  *) no "/markdown/index.md does not serve raw source" ;;
+esac
+rct="$(curl -s -o /dev/null -w '%{content_type}' -m 5 "$URL/markdown/index.md" 2>/dev/null)"
+case "$rct" in
+  text/html*) no "/markdown/index.md is being rendered, not served raw" ;;
+  *) ok "/markdown/index.md is not rendered" ;;
+esac
+
+# The built-in stylesheet is served from a string in the binary, not from
+# pandoc, so it is routing rather than rendering. Measured: 200 with the
+# sandbox on.
+c="$(code -m 5 "$URL/md/nrhd.css")"
+if [ "$c" = "200" ]; then ok "/md/nrhd.css is served"; else no "/md/nrhd.css returns $c"; fi
+
+# --- rendering: needs exec() and connect(), so needs the sandbox off -------
+
+if [ "$SANDBOXED" -eq 1 ]; then
+  # One skip covering the render assertions, not eleven. Naming each one would
+  # inflate the skip count with noise and say nothing the reason does not.
+  sk "/md/ rendering" "platform sandbox is on: exec/connect denied, pandoc cannot run"
+else
+
+body="$(curl -s -m 10 "$URL/md/index" 2>/dev/null)"
+case "$body" in
+  *"<title>Project Title</title>"*) ok "/md/index title comes from the H1" ;;
+  *) no "/md/index title is not the H1" ;;
+esac
+case "$body" in
+  *"<em>emphasis</em>"*"<strong>bold</strong>"*)
+    ok "/md/index renders emphasis and strong" ;;
+  *) no "/md/index does not render emphasis/strong" ;;
+esac
+case "$body" in
+  *'<h1 id='*) ok "/md/index output is HTML, not raw markdown" ;;
+  *) no "/md/index output is not HTML" ;;
+esac
+
+ct="$(curl -s -o /dev/null -w '%{content_type}' -m 10 "$URL/md/index" 2>/dev/null)"
+case "$ct" in
+  text/html*) ok "/md/index Content-Type is text/html" ;;
+  *) no "/md/index Content-Type is $ct" ;;
+esac
+
+c="$(code -m 10 "$URL/md/docs/notes")"
+if [ "$c" = "200" ]; then ok "/md/docs/notes renders"; else no "/md/docs/notes returns $c"; fi
+
 etag="$(curl -s -D - -o /dev/null -m 10 "$URL/md/index" 2>/dev/null |
          tr -d '\r' | grep -i '^etag:' | cut -d' ' -f2-)"
 if [ -n "$etag" ]; then
@@ -379,13 +436,11 @@ case "$hbody" in
   *) no "HEAD /md/index has no Content-Length" ;;
 esac
 
-c="$(code -m 5 "$URL/md/nrhd.css")"
-if [ "$c" = "200" ]; then ok "/md/nrhd.css is served"; else no "/md/nrhd.css returns $c"; fi
+fi # sandbox off
 
 else
   sk "/md/ rendering" "pandoc not installed"
 fi
-
 fi
 
 # ---------------------------------------------------------------------------
@@ -411,6 +466,159 @@ if "$BIN" -c "$CONF" --dump-config 2>/dev/null | grep -q "root = "; then
   ok "--dump-config prints resolved values"
 else
   no "--dump-config produced no output"
+fi
+
+# ---------------------------------------------------------------------------
+# Sandbox self-test
+#
+# The main phase above runs with sandbox.enabled = false. That is a deliberate
+# split, and it is worth being precise about why, because "the tests turn the
+# sandbox off" reads like a way to avoid testing it.
+#
+# What the sandbox actually costs this suite is not coverage, it is /md/:
+# capability mode denies exec() and connect(), and pandoc needs both, so under
+# the sandbox every rendered page 500s. That is the documented behaviour of
+# the sandbox (src/sandbox.c says so at startup), not a bug, so the honest
+# response is to skip those assertions with a reason rather than to fail on
+# them.
+#
+# But turning the sandbox off for the whole suite would leave it unexercised
+# by CI entirely, and a sandbox that silently stopped applying would pass a
+# suite that never checks it. So this phase turns it back on for one server
+# and asserts the three properties that matter: it enters the sandbox, it
+# still serves, and it still refuses traversal.
+#
+# Two details make this phase safe to run against the sanitized default build,
+# which is the build `make check` uses and the one that motivated the split:
+#
+#   markdown is pointed at a program that does not exist.
+#   With markdown enabled and pandoc reachable, the render path tries to
+#   exec() from inside capability mode. Measured on 15.1/arm64: the first
+#   such request returns 500 and a later one takes the process down with
+#   "AddressSanitizer: CHECK failed: sanitizer_procmaps_bsd.cpp:88" — ASan's
+#   own /proc-equivalent walk cannot run in capability mode, so it is the
+#   instrumented binary dying, not the sandbox. Pointing markdown.pandoc at a
+#   nonexistent path means the exec is never attempted, so nothing reaches
+#   that code. Verified: the ASan build serves 200s from inside capability
+#   mode with markdown configured this way.
+#
+#   The port is derived from PORT rather than hard-coded, so two runs on one
+#   host cannot collide.
+#
+# The platform branch matters because the evidence that the sandbox was
+# applied is platform-specific. FreeBSD logs "entered capability mode";
+# OpenBSD logs "pledge applied" and "unveiled ...". On a platform with no
+# sandbox at all — Linux, macOS — nrhd_sandbox_apply() is a no-op and logs at
+# debug level, which is below the info level this config asks for, so there is
+# no line to match and none should be required. Asserting sandbox entry there
+# would assert something the platform does not claim to do; the suite says
+# "nothing to check" instead, and still proves the server serves while
+# sandbox.enabled = true, which is the portable half of the claim.
+# ---------------------------------------------------------------------------
+SB_PORT=$((PORT + 100))
+SB_CONF="$ROOT/nrhd-sandbox.conf"
+SB_URL="http://127.0.0.1:${SB_PORT}"
+
+# The sandbox keys are written as a block so the phase reads the same way the
+# operator-facing docs write them. Verified accepted by --check and resolved
+# to enabled = true by --dump-config on this config parser.
+cat > "$SB_CONF" <<EOF
+root = $ROOT
+threads = 4
+listener.test = { bind = 127.0.0.1, port = $SB_PORT }
+sandbox = { enabled = true }
+markdown = { enabled = true, pandoc = "$ROOT/no-such-pandoc" }
+log = { level = info, access = stdout, format = combined, error = stdout }
+EOF
+
+"$BIN" -c "$SB_CONF" > "$ROOT/server-sandbox.log" 2>&1 &
+SB_PID=$!
+
+cleanup_sandbox() {
+  if [ -n "${SB_PID:-}" ]; then
+    kill "$SB_PID" 2>/dev/null
+    wait "$SB_PID" 2>/dev/null
+  fi
+}
+# Chained rather than replaced: the main server's cleanup must still run.
+trap 'cleanup; cleanup_sandbox' EXIT INT TERM
+
+SB_UP=0
+i=0
+while [ $i -lt 200 ]; do
+  if curl -s -o /dev/null -m 1 "$SB_URL/healthz" 2>/dev/null; then
+    SB_UP=1
+    break
+  fi
+  sleep 0.1
+  i=$((i + 1))
+done
+
+printf 'sandbox checks\n'
+
+if [ "$SB_UP" -ne 1 ]; then
+  # Not a skip. Sandbox failure is fatal by design (see SECURITY.md): the
+  # server either applies its sandbox or refuses to start. A server that
+  # neither serves nor refuses is the one case worth failing loudly on.
+  no "sandboxed server did not come up on port $SB_PORT"
+  if [ -f "$ROOT/server-sandbox.log" ]; then
+    tail -10 "$ROOT/server-sandbox.log"
+  fi
+else
+  c="$(code -m 5 "$SB_URL/a.txt")"
+  if [ "$c" = "200" ]; then
+    ok "sandboxed server still serves files"
+  else
+    no "sandboxed server returns $c for a file it should serve"
+  fi
+
+  # A directory listing, because the rights set in src/sandbox.c is narrow
+  # enough that a listing is a real test of CAP_LOOKUP rather than a formality.
+  c="$(code -m 5 "$SB_URL/sub/")"
+  if [ "$c" = "200" ]; then
+    ok "sandboxed server still renders a listing"
+  else
+    no "sandboxed server returns $c for a directory listing"
+  fi
+
+  # Traversal must still be refused from inside the sandbox.
+  c="$(curl -s -o /dev/null -w '%{http_code}' -m 5 --path-as-is \
+        "$SB_URL/../../etc/passwd" 2>/dev/null)"
+  case "$c" in
+    200) no "sandboxed server served a traversal" ;;
+    *) ok "sandboxed server rejects traversal ($c)" ;;
+  esac
+
+  # The denylist is enforced by the server, not by the sandbox, so it must
+  # hold inside capability mode too.
+  c="$(code -m 5 "$SB_URL/.env")"
+  if [ "$c" = "403" ]; then
+    ok "sandboxed server still enforces the denylist"
+  else
+    no "sandboxed server returns $c for a denied path"
+  fi
+
+  # And the sandbox must actually have been entered, not merely requested.
+  case "$(uname -s)" in
+    FreeBSD)
+      if grep -q "entered capability mode" "$ROOT/server-sandbox.log" 2>/dev/null; then
+        ok "capability mode was entered"
+      else
+        no "sandbox was requested but the log shows no capability mode"
+      fi
+      ;;
+    OpenBSD)
+      if grep -q "pledge applied" "$ROOT/server-sandbox.log" 2>/dev/null; then
+        ok "pledge was applied"
+      else
+        no "sandbox was requested but the log shows no pledge"
+      fi
+      ;;
+    *)
+      sk "sandbox was actually applied" \
+         "no platform sandbox on $(uname -s); serving above is the check"
+      ;;
+  esac
 fi
 
 # ---------------------------------------------------------------------------
