@@ -1,6 +1,32 @@
 # nrhd — static autoindex HTTP server
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+# ---------------------------------------------------------------------------
+# Toolchain selection
+#
+# An explicit CC is never overridden: a CC=... on the command line or in the
+# environment is a statement of intent, so the selection below only fires when
+# CC still holds its default value.
+#
+# On FreeBSD the default `cc` is the base compiler, and it does ship a
+# compiler-rt with an ASan runtime, so it works. The ports LLVM is preferred
+# where installed because its compiler-rt is the one kept in step with the
+# LLVM release rather than with the base system's, and a sanitizer runtime
+# that disagrees with the compiler it instruments is a way to lose a real
+# bug report.
+#
+# This is a preference, not a requirement: the build never asks for llvm19 and
+# a tree without it builds and tests with base clang. The path is probed
+# rather than the OS named, so the rule follows the toolchain and needs no
+# per-platform branch.
+# ---------------------------------------------------------------------------
+ifeq ($(origin CC),default)
+LLVM19_CLANG := $(wildcard /usr/local/llvm19/bin/clang)
+ifneq ($(LLVM19_CLANG),)
+CC := $(LLVM19_CLANG)
+endif
+endif
+
 CC      ?= cc
 CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -Wpedantic -O2 -Iinclude -Ithird_party
 
