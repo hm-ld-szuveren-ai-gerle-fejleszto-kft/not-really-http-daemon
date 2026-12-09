@@ -107,6 +107,12 @@ under the sandbox. Run `sandbox = { enabled = false }` to keep `/md/` on
 FreeBSD. [SECURITY.md](SECURITY.md) has the rights, the measured
 permitted/denied table, and why they are fixed rather than configurable.
 
+For that reason the test suite runs its main phase with the sandbox off and
+checks the sandbox separately: `make integ` asserts the HTTP behaviour in
+full, then starts a second server with the sandbox on and asserts that it is
+actually applied and still serves. Turning the sandbox off for the whole
+suite would have left it unexercised by CI.
+
 ## Development
 
 The project is split into a shared foundation (util, config, log, mime,

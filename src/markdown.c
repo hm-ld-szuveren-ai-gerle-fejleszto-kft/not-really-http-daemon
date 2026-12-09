@@ -1380,6 +1380,7 @@ static int md_serve_file(int root_fd, const cfg_t *cfg,
   char *title = NULL;
   char *display = NULL;
   buf_t page;
+  char *raw = NULL;
   char etag[64];
   int is_head = (strcmp(req->method, "HEAD") == 0);
   int rc = -1;
@@ -1459,9 +1460,21 @@ static int md_serve_file(int root_fd, const cfg_t *cfg,
   title = md_title_from_fragment(html, display ? display : "document");
 
   buf_init(&page);
+  /*
+   * md_raw_href() returns a buffer it allocates, the same ownership contract
+   * autoindex.c's entry_href() documents. It has to be held in a local:
+   * passing it straight into md_wrap() as an argument discards the only
+   * pointer to it, and md_wrap() copies what it needs into `page` without
+   * taking ownership. That leaked one buffer per rendered page, which Valgrind
+   * reports the first time a page is actually rendered under it — and on
+   * FreeBSD that only started happening once the test fixture stopped running
+   * inside capability mode, where the render never ran at all.
+   */
+  raw = md_raw_href(rel);
   if (md_wrap(&page, cfg, title ? title : "document", req->path,
-              md_raw_href(rel), html) != 0) {
+              raw, html) != 0) {
     buf_free(&page);
+    free(raw);
     free(title);
     free(display);
     if (owned)
@@ -1469,6 +1482,12 @@ static int md_serve_file(int root_fd, const cfg_t *cfg,
     md_error(cfg, req, resp, 500);
     return 0;
   }
+  /*
+   * md_wrap() has copied what it needs into `page` and does not retain
+   * `raw`, so the buffer is dead here and is freed once — not again on the
+   * success path below.
+   */
+  free(raw);
 
   /*
    * Validators come from the source file (Q36), so a change to the .md
