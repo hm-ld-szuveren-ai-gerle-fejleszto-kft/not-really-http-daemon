@@ -8,7 +8,7 @@ it needs no index.html at all: every directory is autoindexed. It is built to
 run behind a reverse proxy (OpenBSD relayd) on loopback, terminating plain HTTP
 and treating X-Forwarded-* as logging data only, never as trusted input.
 
-  Language        C99, portable POSIX (macOS, Linux, OpenBSD)
+  Language        C99, portable POSIX (macOS, Linux, OpenBSD, FreeBSD)
   Dependencies    zlib; libcurl and a vendored cJSON for /md/ rendering
   License         AGPL-3.0-or-later
   Wire specs      RFC 9110 (Semantics), RFC 9111 (Caching), RFC 9112 (HTTP/1.1)
@@ -42,6 +42,31 @@ described in the sections below.
   ./build/nrhd --config examples/nrhd.conf --check     validate, do not bind
   ./build/nrhd --dump-config                           print resolved config
   ./build/nrhd --config examples/nrhd.conf             serve
+
+Dependencies by platform
+------------------------
+The build needs a C99 compiler, zlib, and GNU make where the platform's
+default `make` is not GNU make. For /md/ rendering it additionally needs
+pandoc, and libcurl at build time.
+
+  FreeBSD   pkg install gmake curl hs-pandoc valgrind llvm19
+  OpenBSD   pkg_add gmake curl pandoc valgrind
+  macOS     brew install gmake curl pandoc valgrind zlib
+  Linux     your package manager's gmake, curl, pandoc, valgrind, zlib
+
+On FreeBSD zlib is a base package and needs no install. Note the pandoc
+package is named `hs-pandoc`, for the Haskell implementation that ships the
+`pandoc` binary; `pkg install pandoc` resolves to nothing and fails.
+
+`gmake` is listed everywhere because GNU make prefers `GNUmakefile` and never
+reads a BSD-make wrapper; `make` works unchanged where the base make is GNU
+make, and the wrapper prints an actionable message where it is not.
+
+On FreeBSD the base compiler is clang and the build is strict
+(`-std=c99 -Wall -Wextra -Werror -Wpedantic`), so a warning is a build failure.
+`llvm19` is listed for `make fuzz`: libFuzzer needs a clang that ships the
+libFuzzer runtime, and the fuzz target looks for Homebrew LLVM first, then
+`clang` in PATH, then falls back to `CC`.
 
 
 --------------------------------------------------------------------------------
@@ -592,4 +617,21 @@ subprocess renderer can be exec'd — `unveil(path, "r")` alone grants read but
 not search, and `execve` needs to traverse the directory. See SECURITY.md for
 the full threat model, including the fact that pandoc-server itself runs
 unsandboxed because `pandoc server` does not accept --sandbox.
+
+On FreeBSD the sandbox is Capsicum, applied at the same point. `cap_enter()`
+confines the process to the descriptors it already holds, so absolute-path
+`open()` is denied and every access goes through the document-root descriptor
+by `openat()`. Serving is unaffected: `poll()`, `accept()`, `read()`,
+`lseek()` and `fstat()` on held descriptors all keep working, and threads
+created after entering keep working too.
+
+What does not work is both pandoc paths. `cap_enter()` denies `execve()`, so
+the per-request `pandoc -f markdown` fallback cannot be spawned; and it denies
+`connect()` as well, so the long-lived `pandoc server` — which `pb_init()`
+spawns before `net_start()` and which survives — cannot be reached either,
+because reaching it means connecting to 127.0.0.1. /md/ therefore does not
+render under the FreeBSD sandbox. Set `sandbox.enabled = false` to keep it
+working. nrhd logs this at startup rather than letting the first request find
+out. The rights, the full permitted/denied table, and why they are fixed
+rather than configurable are in SECURITY.md.
 

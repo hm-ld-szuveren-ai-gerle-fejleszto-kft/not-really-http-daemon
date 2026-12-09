@@ -176,15 +176,24 @@ typedef struct cfg_features {
 } cfg_features_t;
 
 /*
- * OpenBSD syscall sandbox (pledge/unveil). Enabled by default on OpenBSD;
- * no-op elsewhere. pledge() is irreversible and called once at startup;
- * SIGHUP reload does not re-pledge.
+ * The platform sandbox. Enabled by default on the platforms that have one —
+ * OpenBSD's pledge()/unveil() and FreeBSD's Capsicum — and a no-op elsewhere.
+ *
+ * pledge() and cap_enter() are both irreversible and called once at startup;
+ * SIGHUP reload does not re-apply either.
+ *
+ * pledge_promises and unveil_paths are OpenBSD keys and are inert on
+ * FreeBSD. Capsicum's confinement is a fixed set of rights per descriptor
+ * rather than a list an operator tunes: a narrower set breaks serving, a
+ * wider one grants rights this server has no use for, so there is nothing
+ * here for it to read. See SECURITY.md for the rights and why they are
+ * fixed rather than configurable.
  */
 typedef struct cfg_sandbox {
   int    enabled;           /* 0 = no sandbox */
-  char **pledge_promises;   /* e.g. "stdio", "rpath", "inet" */
+  char **pledge_promises;   /* OpenBSD: e.g. "stdio", "rpath", "inet" */
   size_t npromises;
-  char **unveil_paths;      /* paths to unveil */
+  char **unveil_paths;      /* OpenBSD: paths to unveil */
   char **unveil_perms;      /* per-path permissions, "r" or "rx"; NULL = "r" */
   size_t nunveil;
 } cfg_sandbox_t;

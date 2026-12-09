@@ -126,6 +126,79 @@ pandoc's PLIST ships no shared libraries (it is statically linked), so the
 loader is the only other path the exec needs. Operator-listed `unveil_paths`
 remain read-only (`r`); only the paths the markdown feature adds get `rx`.
 
+### FreeBSD sandbox
+
+FreeBSD has no `pledge(2)` or `unveil(2)`. Its equivalent is **Capsicum**:
+`cap_enter(2)` confines the process to the descriptors it already holds, and to
+the rights each of those descriptors carries. Anything not reachable through a
+descriptor an existing file descriptor can reach is simply not permitted.
+
+- **Document root rights:** `CAP_READ | CAP_FSTAT | CAP_LOOKUP | CAP_FSTATAT`
+  — read the bytes served, stat a served file, look up and stat entries in the
+  directory. No write, no exec, no mkdir.
+- **Listeners and the worker pool are deliberately not limited.** A listener
+  needs `CAP_ACCEPT | CAP_WRITE | CAP_READ` to keep accepting, and threads
+  created after `cap_enter()` keep working, so there is nothing to gain and
+  something to lose by narrowing them.
+
+The sandbox is enabled by default and can be turned off with:
+```
+sandbox = { enabled = false }
+```
+
+`sandbox.pledge_promises` and `sandbox.unveil_paths` are OpenBSD keys and are
+ignored on FreeBSD. Capsicum's rights are fixed in `src/sandbox.c` rather than
+configurable: a narrower set breaks serving (a `Range` request needs `CAP_SEEK`
+on the file descriptor, a listing needs `CAP_LOOKUP`) and a wider one grants
+rights this server has no use for. Exposing them would only create a way to
+misconfigure the sandbox.
+
+Note: `cap_enter()` is irreversible and called once at startup. SIGHUP reload
+does not re-enter. **Failure to apply the sandbox is fatal on FreeBSD**, for
+the same reason it is on OpenBSD: a sandbox that can be silently bypassed is
+worse than none.
+
+#### What the sandbox closes, and what it costs
+
+Measured on 15.1-RELEASE, not inferred from the man pages:
+
+| Operation | After `cap_enter()` |
+| --- | --- |
+| `openat(dirfd, "relative")` from a held directory | permitted |
+| `open("/absolute/path")` | `ECAPMODE` — this is the point |
+| `read`/`lseek`/`fstat` on a served file | permitted |
+| `poll()` and `accept()` on a pre-bound listener | permitted |
+| `pthread_create()` | permitted |
+| a child spawned *before* entering | survives, and stays reapable via `waitpid` |
+| `execve()` | `ENOTCAPABLE` |
+| `connect()` | `ENOTCAPABLE` |
+
+The `execve()` and `connect()` rows are the cost, and together they mean
+**`/md/` markdown rendering does not work under the FreeBSD sandbox.** Both of
+nrhd's rendering paths need one of them:
+
+- the per-request `pandoc -f markdown` fallback needs `execve()`;
+- the long-lived `pandoc server` is spawned by `pb_init()` before `net_start()`
+  and the child does survive, but it is reached over
+  `http://127.0.0.1:<port>/`, and `connect()` is denied even from a socket
+  carrying `CAP_CONNECT`.
+
+To run markdown on FreeBSD, disable the sandbox:
+
+```
+sandbox = { enabled = false }
+```
+
+nrhd logs this at startup when `markdown.enabled` is set and the sandbox is on,
+rather than letting the first request discover it. This is a real limitation
+of the port, not an oversight: the alternative would be to grant `execve()`,
+which is the one thing a capability-mode sandbox exists to prevent.
+
+The sanctioned fix would be `libcasper(3)`, which brokers a connection or an
+exec on behalf of a sandboxed process from outside it. That is a substantial
+piece of work — a helper process, a protocol, and a second binary to install —
+and is not done here. `/md/` on FreeBSD means `sandbox.enabled = false`.
+
 ### Fuzzing
 
 nrhd uses libFuzzer to fuzz the HTTP request parser and path resolution. The
@@ -186,5 +259,9 @@ When adding a new feature that touches untrusted input:
 - [libFuzzer documentation](https://llvm.org/docs/LibFuzzer.html)
 - [OpenBSD pledge](https://man.openbsd.org/pledge)
 - [OpenBSD unveil](https://man.openbsd.org/unveil)
+- [FreeBSD cap_enter](https://man.freebsd.org/cgi/man.cgi?query=cap_enter&sektion=2)
+- [FreeBSD cap_rights_limit](https://man.freebsd.org/cgi/man.cgi?query=cap_rights_limit&sektion=2)
+- [FreeBSD capsicum](https://man.freebsd.org/cgi/man.cgi?query=capsicum&sektion=4)
+- [FreeBSD libcasper](https://man.freebsd.org/cgi/man.cgi?query=libcasper&sektion=3)
 - [AddressSanitizer](https://clang.llvm.org/docs/AddressSanitizer.html)
 - [UndefinedBehaviorSanitizer](https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html)

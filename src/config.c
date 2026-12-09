@@ -171,15 +171,15 @@ const cfg_key_t cfg_schema[] = {
     "serve directory .zip archives", 0 },
 
   { "sandbox",                   "block", "",              "",
-    "OpenBSD syscall sandbox (pledge/unveil)", 0 },
+    "platform sandbox (pledge/unveil on OpenBSD, Capsicum on FreeBSD)", 0 },
   { "sandbox.enabled",            "bool",  "true",          "",
-    "enable the sandbox (OpenBSD only; no-op elsewhere)", 0 },
+    "enable the platform sandbox; no-op where the OS has none", 0 },
   { "sandbox.pledge_promises",    "list",
     "[\"stdio\",\"rpath\",\"wpath\",\"cpath\",\"inet\",\"proc\",\"exec\"]", "",
-    "pledge(2) promises", 0 },
+    "pledge(2) promises; OpenBSD only, ignored elsewhere", 0 },
   { "sandbox.unveil_paths",       "list",
     "[\"<root>\"]", "",
-    "paths to unveil read-only", 0 },
+    "paths to unveil read-only; OpenBSD only, ignored elsewhere", 0 },
 
   { "markdown",                  "block", "",              "",
     "/md/ markdown rendering via pandoc", 0 },
@@ -1603,10 +1603,18 @@ static void cfg_init_defaults(cfg_t *c)
   c->features.zip = 1;
 
   /*
-   * Sandbox defaults: enabled on OpenBSD, no-op elsewhere. The default
-   * promises cover the server's actual needs (logging, pidfiles, subprocess
-   * spawning, threading) without granting more. unveil exposes the document
-   * root read-only.
+   * Sandbox defaults. enabled is true because every platform either has a
+   * sandbox or ignores the request: OpenBSD gets pledge()/unveil(), FreeBSD
+   * gets Capsicum, and everywhere else nrhd_sandbox_apply() is a no-op. The
+   * alternative — a default that has to be switched on per platform — would
+   * mean shipping unsandboxed by accident.
+   *
+   * The promises below cover the server's actual needs (logging, pidfiles,
+   * subprocess spawning, threading) without granting more. unveil exposes the
+   * document root read-only. Neither list is read on FreeBSD: Capsicum's
+   * confinement is the rights set in src/sandbox.c, which is fixed rather
+   * than configurable because a narrower set breaks serving and a wider one
+   * grants rights this server has no use for.
    *
    * These must match the schema's documented defaults exactly. In particular
    * the promise list must not be empty: pledge("") requests no promises at
