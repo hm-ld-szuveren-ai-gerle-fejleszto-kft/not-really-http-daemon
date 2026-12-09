@@ -17,13 +17,36 @@ ROOT="$(pwd)/build/_fixture"
 URL="http://127.0.0.1:${PORT}"
 
 # Sanitizer options: set explicitly so the test run is reproducible and does
-# not depend on the developer's ambient environment. On macOS arm64, ASan's
-# leak detector is not supported; leaks(1) is used for post-mortem detection
-# instead (see `make leaks`).
-if [ "$(uname)" = "Darwin" ]; then
-  export ASAN_OPTIONS="halt_on_error=1:abort_on_error=1:symbolize=1"
-else
-  export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1"
+# not depend on the developer's ambient environment.
+#
+# detect_leaks=1 is dropped only where the binary proves the platform refuses
+# it. ASan on macOS arm64 and on FreeBSD rejects the option outright — it
+# prints "detect_leaks is not supported on this platform" and aborts — which
+# kills the server before it can serve, and turns this suite into a wall of
+# skips that reads like a failure. Probing the binary NRHD_BIN points at
+# answers the question for whatever build that is, so a new platform needs no
+# edit here.
+#
+# The default is to keep detect_leaks. A failed probe is not on its own
+# evidence that a leak detector is missing — that is also what a leak report
+# looks like — so the option is dropped only when the runtime says in as many
+# words that it is unsupported. If a future ASan rewords that message the
+# suite regresses to a loud abort rather than silently losing leak detection,
+# which is the trade worth making: a missing detector is a real loss of
+# coverage and should not be hidden behind a heuristic.
+#
+# A caller that has already exported ASAN_OPTIONS keeps theirs; only an unset
+# value is filled in.
+if [ -z "${ASAN_OPTIONS:-}" ]; then
+  _probe_out=$(ASAN_OPTIONS=detect_leaks=1 "$BIN" --version 2>&1)
+  case "$_probe_out" in
+    *"not supported on this platform"*)
+      export ASAN_OPTIONS="halt_on_error=1:abort_on_error=1:symbolize=1"
+      ;;
+    *)
+      export ASAN_OPTIONS="detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1"
+      ;;
+  esac
 fi
 export UBSAN_OPTIONS="print_stacktrace=1:halt_on_error=0"
 

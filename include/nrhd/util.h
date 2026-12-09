@@ -129,6 +129,20 @@ int str_casecmp(const char *a, const char *b);
 /* True if c is one of the unreserved URL characters. */
 int is_unreserved(unsigned char c);
 
+/*
+ * Sleep for usec microseconds, blocking until the whole interval has
+ * elapsed. A signal does not cut it short: the remainder is retried.
+ *
+ * This exists because usleep(3) is not in POSIX.1-2008. FreeBSD hides its
+ * declaration inside __BSD_VISIBLE, which is never set once a translation
+ * unit asks for a strict namespace with _POSIX_C_SOURCE or _XOPEN_SOURCE,
+ * so under the -std=c99 -Werror policy used here the call is simply
+ * undeclared and the build fails. macOS leaks the declaration anyway, which
+ * is why the omission went unnoticed. nanosleep(2) is the POSIX replacement
+ * and is available everywhere this tree builds.
+ */
+void nrhd_usleep(unsigned int usec);
+
 /* Safe alloc helpers that abort-free: return NULL on OOM. */
 void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t sz);

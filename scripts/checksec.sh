@@ -16,6 +16,15 @@
 # Exits 0 if all expected protections are present, 1 otherwise.
 # On macOS, some ELF-specific checks (RELRO, BIND_NOW, NX) are not applicable
 # and are reported as "N/A (macOS)" rather than failures.
+#
+# ELF section and segment inspection needs an ELF reader. FreeBSD ships none
+# in its base system: readelf and objdump arrive with a compiler package, and
+# llvm-readelf — which prints output the same greps accept — with LLVM. So the
+# reader is located rather than assumed, and when no reader is installed the
+# ELF checks report N/A instead of FAIL. A missing inspection tool says
+# nothing about the binary, and failing on it would make `make checksec`
+# unusable on a bare box instead of telling you which protections the build
+# actually applied.
 
 set -e
 
@@ -26,11 +35,22 @@ if [ ! -f "$BIN" ]; then
     exit 1
 fi
 
+# Locate an ELF reader: readelf first because it is the spelling every other
+# platform's check already assumes, then the LLVM equivalent.
+READELF=""
+for cand in readelf llvm-readelf; do
+    if command -v "$cand" >/dev/null 2>&1; then
+        READELF="$cand"
+        break
+    fi
+done
+
 # Detect platform
 case "$(uname -s)" in
     Darwin) PLATFORM="macos" ;;
     Linux)  PLATFORM="linux" ;;
     OpenBSD) PLATFORM="openbsd" ;;
+    FreeBSD) PLATFORM="freebsd" ;;
     *)      PLATFORM="unknown" ;;
 esac
 
@@ -199,6 +219,52 @@ elif [ "$PLATFORM" = "openbsd" ]; then
         echo "BIND_NOW:            SKIP (readelf not available)"
         echo "NX:                  SKIP (readelf not available)"
         echo "PIE:                 SKIP (readelf not available)"
+    fi
+
+elif [ "$PLATFORM" = "freebsd" ]; then
+    # FreeBSD has the same ELF hardening model as Linux — RELRO, BIND_NOW and
+    # a non-executable stack are all real and all applied here — so these are
+    # PASS/FAIL, not the uncertain warnings OpenBSD gets. The only difference
+    # is that an ELF reader may not be installed: it ships with a compiler or
+    # LLVM package rather than the base system, so the checks are gated on one
+    # being found and report N/A when none is.
+    if [ -z "$READELF" ]; then
+        echo "RELRO:               N/A (no ELF reader installed)"
+        echo "BIND_NOW:            N/A (no ELF reader installed)"
+        echo "NX:                  N/A (no ELF reader installed)"
+        echo "PIE:                 N/A (no ELF reader installed)"
+    else
+        # RELRO: check for GNU_RELRO segment
+        if "$READELF" -l "$BIN" 2>/dev/null | grep -q "GNU_RELRO"; then
+            printf '%-22s PASS (GNU_RELRO segment present)\n' "RELRO:"
+        else
+            printf '%-22s FAIL (no GNU_RELRO)\n' "RELRO:"
+            FAILURES=$((FAILURES + 1))
+        fi
+
+        # BIND_NOW: check for DF_BIND_NOW or DT_FLAGS with BIND_NOW
+        if "$READELF" -d "$BIN" 2>/dev/null | grep -qE "BIND_NOW|FLAGS"; then
+            printf '%-22s PASS (BIND_NOW or FLAGS present)\n' "BIND_NOW:"
+        else
+            printf '%-22s FAIL (no BIND_NOW)\n' "BIND_NOW:"
+            FAILURES=$((FAILURES + 1))
+        fi
+
+        # NX: check for GNU_STACK with E (executable) flag absent
+        if "$READELF" -l "$BIN" 2>/dev/null | grep "GNU_STACK" | grep -q "E"; then
+            printf '%-22s FAIL (stack is executable)\n' "NX (non-exec stack):"
+            FAILURES=$((FAILURES + 1))
+        else
+            printf '%-22s PASS (stack is non-executable)\n' "NX (non-exec stack):"
+        fi
+
+        # PIE: check for ET_DYN (shared object / PIE executable)
+        if "$READELF" -h "$BIN" 2>/dev/null | grep -q "Type:.*DYN"; then
+            printf '%-22s PASS (ET_DYN)\n' "PIE:"
+        else
+            printf '%-22s FAIL (not ET_DYN)\n' "PIE:"
+            FAILURES=$((FAILURES + 1))
+        fi
     fi
 
 else

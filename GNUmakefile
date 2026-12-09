@@ -1,6 +1,32 @@
 # nrhd — static autoindex HTTP server
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
+# ---------------------------------------------------------------------------
+# Toolchain selection
+#
+# An explicit CC is never overridden: a CC=... on the command line or in the
+# environment is a statement of intent, so the selection below only fires when
+# CC still holds its default value.
+#
+# On FreeBSD the default `cc` is the base compiler, and it does ship a
+# compiler-rt with an ASan runtime, so it works. The ports LLVM is preferred
+# where installed because its compiler-rt is the one kept in step with the
+# LLVM release rather than with the base system's, and a sanitizer runtime
+# that disagrees with the compiler it instruments is a way to lose a real
+# bug report.
+#
+# This is a preference, not a requirement: the build never asks for llvm19 and
+# a tree without it builds and tests with base clang. The path is probed
+# rather than the OS named, so the rule follows the toolchain and needs no
+# per-platform branch.
+# ---------------------------------------------------------------------------
+ifeq ($(origin CC),default)
+LLVM19_CLANG := $(wildcard /usr/local/llvm19/bin/clang)
+ifneq ($(LLVM19_CLANG),)
+CC := $(LLVM19_CLANG)
+endif
+endif
+
 CC      ?= cc
 CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -Wpedantic -O2 -Iinclude -Ithird_party
 
@@ -170,8 +196,14 @@ FUZZ_CC := $(shell \
 #
 # The probes LINK rather than compile, because -fsanitize=fuzzer is accepted
 # at compile time by some toolchains and rejected at link time by others.
+#
+# These probes do not pass -Werror, so a source without a trailing newline
+# survives them (that was never the failure here). They are switched to the
+# same newline-terminated printf as try_flag anyway, so every probe in this
+# file writes its source the same way and one cannot be "fixed" by an edit
+# that silently misses the others.
 # ---------------------------------------------------------------------------
-try_fuzz_flag = $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}' \
+try_fuzz_flag = $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}\n' \
            > /tmp/nrhd_fuzzprobe.c && \
            $(FUZZ_CC) $(1) /tmp/nrhd_fuzzprobe.c -o /dev/null \
            2>/dev/null && echo yes || echo no)
@@ -252,7 +284,17 @@ FORTIFY_CFLAGS := -D_FORTIFY_SOURCE=2
 # the flag as unused — a false negative that would drop real protection.
 # The array must be *used* as well as declared: a declared-but-unused local
 # trips -Wunused-variable under -Werror and would fail every probe.
-try_flag = $(shell printf 'int main(void){char b[64];b[0]=0;return b[0];}' \
+#
+# The trailing \n is not cosmetic. clang diagnoses a source file that does
+# not end in a newline with -Wnewline-eof, and this probe compiles under the
+# same -Werror the real build uses, so a missing newline turns every single
+# probe into a "no" — silently dropping stack protection, stack-clash
+# protection and _FORTIFY_SOURCE from the release build and shipping a
+# "hardened" binary that carries none of them. That is exactly what
+# happened here: every probe answered no and the hardening list quietly
+# reduced to -fPIE. printf is used for every probe rather than echo because
+# only printf's \n is a guaranteed newline across shells.
+try_flag = $(shell printf 'int main(void){char b[64];b[0]=0;return b[0];}\n' \
            > /tmp/nrhd_probe.c && \
            $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic $(1) \
            -c /tmp/nrhd_probe.c -o /dev/null 2>/dev/null && echo yes || echo no)
@@ -293,13 +335,19 @@ endif
 # RELRO and NOW are linker flags; probe them by attempting a link, not a
 # compile, and build the flag list explicitly rather than filtering it, so a
 # substring match cannot mangle the remaining flags.
-RELRO_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+#
+# printf rather than echo, for the same reason: whether the probe source ends
+# up with the newline clang wants should not depend on how the shell
+# substituted for happens to treat echo. These three do not compile under
+# -Werror, so a missing newline has been harmless here, but relying on that
+# is exactly how the compile probes above came to fail unnoticed.
+RELRO_FLAG := $(shell printf 'int main(void){return 0;}\n' > /tmp/nrhd_probe.c && \
                 $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,relro 2>/dev/null \
                 && echo -Wl,-z,relro || echo)
-NOW_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+NOW_FLAG := $(shell printf 'int main(void){return 0;}\n' > /tmp/nrhd_probe.c && \
               $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,now 2>/dev/null \
               && echo -Wl,-z,now || echo)
-PIE_FLAG := $(shell echo 'int main(void){char b[8];b[0]=0;return b[0];}' > /tmp/nrhd_probe.c && \
+PIE_FLAG := $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}\n' > /tmp/nrhd_probe.c && \
               $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic -o /dev/null /tmp/nrhd_probe.c -pie 2>/dev/null \
               && echo -pie || echo)
 
@@ -350,6 +398,17 @@ REL_OBJ     := $(SRC:src/%.c=build/rel_%.o) build/rel_cJSON.o
 REL_BIN     := build/nrhd-release
 REL_TESTBIN := build/unit-release
 
+# Valgrind run configuration. VALGRIND is empty when the tool is absent; every
+# target that needs it checks for that and says what to install rather than
+# failing with "command not found". The wrapper lives under build/ so it is
+# cleaned with the tree and never committed.
+VALGRIND        := $(shell command -v valgrind 2>/dev/null)
+VG_SUPPRESSIONS  := scripts/valgrind.supp
+VALGRIND_WRAPPER := build/nrhd-under-valgrind.sh
+# A separate port from the default, so a `make check` still running on 18080
+# and a Valgrind run started from another shell do not collide.
+VG_TEST_PORT    := 18081
+
 # Fuzz build
 # The fuzz objects must be compiled with the same compiler as the link, or
 # the ASan runtime versions won't match (Apple clang vs brew llvm).
@@ -376,7 +435,7 @@ FUZZ_UTIL_BIN := build/fuzz-util
 CORPUS_FUZZ_SRC := tests/fuzz/corpus_fuzz.c
 CORPUS_FUZZ_BIN := build/corpus-fuzz
 
-.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec corpus-fuzz
+.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks valgrind checksec corpus-fuzz
 
 all: $(BIN)
 
@@ -426,12 +485,42 @@ $(SAN_TESTBIN): $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c include/
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -o $@ $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c $(LDFLAGS) $(SAN_LDFLAGS)
 
-# macOS arm64 does not support ASan's leak detector; use leaks(1) for
-# post-mortem leak detection instead. Linux supports detect_leaks.
-ifeq ($(shell uname),Darwin)
-SAN_ASAN_OPTS := halt_on_error=1:abort_on_error=1:symbolize=1
-else
+# ASan's leak detector is not present on every platform. Linux has it, but
+# neither macOS arm64 nor FreeBSD does: on those, passing detect_leaks=1 makes
+# ASan print "detect_leaks is not supported on this platform" and abort, so
+# the server dies before it serves and the integration suite reports a wall
+# of skips instead of results. That is worse than no leak checking at all,
+# because it looks like a test failure and hides the fact that nothing ran.
+#
+# Which platforms have it is a moving target — it has been added to some
+# non-Linux targets and withdrawn from others — so instead of branching on
+# the name from `uname` (a third branch for every new port) this asks the
+# compiler's ASan directly: build a trivial ASan binary, run it with the
+# option set, and include detect_leaks=1 only if the run exits cleanly. The
+# probe costs one small compile and run per make invocation, which is
+# cheaper than a maintainer rediscovering the abort.
+#
+# The probe starts at "yes" and only turns to "no" once an ASan binary has
+# actually run and refused. If the probe cannot be built at all — no writable
+# temp directory, or a toolchain with no ASan runtime, in which case the real
+# build fails for a louder reason — it keeps the option rather than quietly
+# reporting a capability the probe never tested for.
+#
+# Leaks on the platforms that answer "no" are still detectable: run
+# `make valgrind` there, which uses Valgrind against the release binary.
+# ---------------------------------------------------------------------------
+ASAN_LEAKS := $(shell p=$$(mktemp "$${TMPDIR:-/tmp}/nrhd_leakprobe.XXXXXX" 2>/dev/null); \
+               r=yes; \
+               if printf 'int main(void){return 0;}\n' > "$$p.c" 2>/dev/null && \
+                  $(CC) -fsanitize=address -g -o "$$p" "$$p.c" >/dev/null 2>&1; then \
+                 ASAN_OPTIONS=detect_leaks=1 "$$p" >/dev/null 2>&1 || r=no; \
+               fi; \
+               rm -f "$$p" "$$p.c"; \
+               echo "$$r")
+ifeq ($(ASAN_LEAKS),yes)
 SAN_ASAN_OPTS := detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1
+else
+SAN_ASAN_OPTS := halt_on_error=1:abort_on_error=1:symbolize=1
 endif
 
 unit: $(SAN_TESTBIN)
@@ -492,6 +581,18 @@ build/rel_%.o: src/%.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -c $< -o $@
 
+# The unit harness against the release objects. `make valgrind` runs these
+# checks under Valgrind as well as under ASan, because the two find
+# different things: ASan catches out-of-bounds accesses Valgrind does not
+# model, and Valgrind catches leaks and uninitialised reads ASan on this
+# target cannot.
+$(REL_TESTBIN): $(filter-out build/rel_main.o, $(REL_OBJ)) tests/unit.c include/nrhd/nrhd.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-command-line-argument \
+	       $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -o $@ \
+	       $(filter-out build/rel_main.o, $(REL_OBJ)) tests/unit.c \
+	       $(LDFLAGS) $(HARDEN_LDFLAGS)
+
 # ---------------------------------------------------------------------------
 # Fuzz build
 # ---------------------------------------------------------------------------
@@ -529,13 +630,78 @@ $(CORPUS_FUZZ_BIN): $(CORPUS_FUZZ_SRC)
 # Leak detection
 # ---------------------------------------------------------------------------
 
-leaks: $(BIN)
-	@echo "Running integration suite with leak detection..."
-	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1 sh $(INTEG)
-ifeq ($(shell uname),Darwin)
-	@echo "Note: on macOS, use 'leaks <pid>' manually for post-mortem leak detection."
-	@echo "ASan's leak detector is less reliable on macOS arm64."
+# Leak detection has two independent implementations, and which one applies is
+# a property of the platform's ASan rather than of the OS name — see the
+# ASAN_LEAKS probe above.
+#
+#   ASan's leak detector  — free, in-process, but absent on macOS arm64 and on
+#                            FreeBSD, where it aborts instead of reporting.
+#   Valgrind               — a full malloc/free checker, and the only option
+#                            on the platforms without a leak detector.
+#
+# `make leaks` therefore runs whichever one this toolchain actually has, and
+# says so rather than printing a note about leaks(1) and doing nothing.
+#
+# The prerequisite is conditional because the two branches consume different
+# binaries: the ASan branch runs the sanitized build, the Valgrind branch
+# builds the release one through its own target. Depending on both would make
+# `make leaks` compile a binary it never runs on the platforms that have no
+# leak detector.
+LEAKS_DEPS :=
+ifeq ($(ASAN_LEAKS),yes)
+LEAKS_DEPS := $(BIN)
 endif
+
+leaks: $(LEAKS_DEPS)
+ifeq ($(ASAN_LEAKS),yes)
+	@echo "Running integration suite with ASan leak detection..."
+	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1 sh $(INTEG)
+else
+ifeq ($(VALGRIND),)
+	@echo "no leak detector available on this target."
+	@echo "ASan's leak detector is not supported here, and Valgrind is not installed."
+	@echo "Install Valgrind and re-run, e.g. on FreeBSD:  pkg install valgrind"
+	@exit 0
+else
+	@$(MAKE) --no-print-directory valgrind
+endif
+endif
+
+# ---------------------------------------------------------------------------
+# Valgrind
+# ---------------------------------------------------------------------------
+
+# Valgrind checks the *release* binary, never the sanitized default build.
+# The two cannot be mixed: an ASan-instrumented binary under Valgrind has its
+# own allocator and shadow memory, and Valgrind sees none of it, so the run
+# reports nothing useful while looking like it passed.
+#
+# --error-exitcode=9 turns "Valgrind found something" into a non-zero status
+# the suite can fail on. Without it Valgrind reports and exits 0, and a leak
+# would be invisible in CI.
+#
+# The suite is driven through a generated wrapper rather than by handing
+# Valgrind the binary as NRHD_BIN: tests/run.sh invokes "$BIN" with the
+# server's own arguments, so BIN must stay the program. The wrapper hard-codes
+# the release path and inserts `--`, because Valgrind reads its first
+# non-option argument as the program to run.
+#
+# Known-benign third-party reports are suppressed from scripts/valgrind.supp,
+# mirroring sanitizer_suppressions.txt for the ASan side.
+valgrind: release $(REL_TESTBIN)
+	@mkdir -p $(dir $(VALGRIND_WRAPPER))
+	@printf '%s\n' '#!/bin/sh' \
+	       'exec valgrind --error-exitcode=9 --leak-check=full --errors-for-leak-kinds=definite --suppressions=$(VG_SUPPRESSIONS) -- $(abspath $(REL_BIN)) "$$@"' \
+	       > $(VALGRIND_WRAPPER)
+	@chmod +x $(VALGRIND_WRAPPER)
+	@echo "Running unit and integration suites under Valgrind ($(REL_BIN))..."
+	@NRHD_BIN=$(VALGRIND_WRAPPER) \
+	 NRHD_TEST_PORT=$(VG_TEST_PORT) \
+	 sh $(INTEG)
+	@valgrind --error-exitcode=9 --leak-check=full \
+	          --errors-for-leak-kinds=definite \
+	          --suppressions=$(VG_SUPPRESSIONS) \
+	          -- ./$(REL_TESTBIN)
 
 # ---------------------------------------------------------------------------
 # Hardening verification
@@ -553,11 +719,12 @@ clean:
 
 help:
 	@echo "targets: all, check, unit, integ, clean"
-	@echo "         tsan, release, fuzz, leaks, checksec"
+	@echo "         tsan, release, fuzz, leaks, valgrind, checksec"
 	@echo ""
 	@echo "default build: ASan + UBSan always on"
 	@echo "release:       hardened, sanitizer-free"
 	@echo "tsan:           ThreadSanitizer (separate mode)"
 	@echo "fuzz:           libFuzzer harness"
 	@echo "leaks:          integration suite with leak detection"
+	@echo "valgrind:        unit + integration suites under Valgrind (release binary)"
 	@echo "checksec:       verify hardening flags"

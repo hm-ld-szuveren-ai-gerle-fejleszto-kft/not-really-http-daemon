@@ -196,3 +196,55 @@ jobs:
             echo '--- environment ---'
             command -v pandoc && pandoc --version | head -1 || echo 'pandoc: absent'
             command -v curl-config && curl-config --libs || echo 'curl-config: absent'
+
+  # ---------------------------------------------------------------------------
+  # FreeBSD: QEMU job, default ASan build, release build, checksec, and a
+  # Valgrind run. Non-gating initially, matching how the OpenBSD job is
+  # treated, until it has proved stable across releases.
+  #
+  # Package choices, and why each is there:
+  #   gmake     — the build logic is GNU-make syntax; base make is BSD make.
+  #   curl      — libcurl for the /md/ pandoc-server backend; the curl package
+  #               ships libcurl.so, so the link probe succeeds as on Linux.
+  #   pandoc    — the markdown renderer the /md/ assertions drive.
+  #   valgrind  — base clang's ASan on FreeBSD has no leak detector, so Valgrind
+  #               is the only leak checker available here. `make leaks`
+  #               delegates to it when ASan cannot do the job.
+  #   llvm19    — ports LLVM, whose compiler-rt carries the ASan runtime kept in
+  #               step with the LLVM release. Preferred over base clang when
+  #               installed; the build falls back to base clang without it.
+  # ---------------------------------------------------------------------------
+  freebsd:
+    runs-on: ubuntu-latest
+    name: FreeBSD (QEMU)
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build & test in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15"
+          prepare: |
+            pkg install -y gmake curl pandoc valgrind llvm19
+          run: |
+            gmake
+            gmake check
+            gmake release
+            gmake checksec
+            # Valgrind against the release binary, never the sanitized build:
+            # ASan-instrumented code carries its own allocator that Valgrind
+            # does not model. This is the leak check ASan cannot do here.
+            gmake valgrind
+            # The suite writes the server log to build/_fixture/server.log and
+            # prints its tail on failure; dump it here too so a failure lands
+            # in the job log even if the suite's own summary is truncated.
+            echo '--- server log ---'
+            tail -60 build/_fixture/server.log 2>/dev/null || true
+            # Environment report: the /md/ path depends on pandoc, and the
+            # libcurl probe decides whether pandoc-server or the subprocess
+            # fallback is used. Both are worth seeing when something regresses.
+            echo '--- environment ---'
+            command -v pandoc && pandoc --version | head -1 || echo 'pandoc: absent'
+            command -v curl-config && curl-config --libs || echo 'curl-config: absent'
+            command -v valgrind && valgrind --version || echo 'valgrind: absent'
+            command -v readelf && echo 'readelf: present' || echo 'readelf: absent (checksec will use llvm-readelf or report N/A)'
