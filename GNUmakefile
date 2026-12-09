@@ -170,8 +170,14 @@ FUZZ_CC := $(shell \
 #
 # The probes LINK rather than compile, because -fsanitize=fuzzer is accepted
 # at compile time by some toolchains and rejected at link time by others.
+#
+# These probes do not pass -Werror, so a source without a trailing newline
+# survives them (that was never the failure here). They are switched to the
+# same newline-terminated printf as try_flag anyway, so every probe in this
+# file writes its source the same way and one cannot be "fixed" by an edit
+# that silently misses the others.
 # ---------------------------------------------------------------------------
-try_fuzz_flag = $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}' \
+try_fuzz_flag = $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}\n' \
            > /tmp/nrhd_fuzzprobe.c && \
            $(FUZZ_CC) $(1) /tmp/nrhd_fuzzprobe.c -o /dev/null \
            2>/dev/null && echo yes || echo no)
@@ -252,7 +258,17 @@ FORTIFY_CFLAGS := -D_FORTIFY_SOURCE=2
 # the flag as unused — a false negative that would drop real protection.
 # The array must be *used* as well as declared: a declared-but-unused local
 # trips -Wunused-variable under -Werror and would fail every probe.
-try_flag = $(shell printf 'int main(void){char b[64];b[0]=0;return b[0];}' \
+#
+# The trailing \n is not cosmetic. clang diagnoses a source file that does
+# not end in a newline with -Wnewline-eof, and this probe compiles under the
+# same -Werror the real build uses, so a missing newline turns every single
+# probe into a "no" — silently dropping stack protection, stack-clash
+# protection and _FORTIFY_SOURCE from the release build and shipping a
+# "hardened" binary that carries none of them. That is exactly what
+# happened here: every probe answered no and the hardening list quietly
+# reduced to -fPIE. printf is used for every probe rather than echo because
+# only printf's \n is a guaranteed newline across shells.
+try_flag = $(shell printf 'int main(void){char b[64];b[0]=0;return b[0];}\n' \
            > /tmp/nrhd_probe.c && \
            $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic $(1) \
            -c /tmp/nrhd_probe.c -o /dev/null 2>/dev/null && echo yes || echo no)
@@ -293,13 +309,19 @@ endif
 # RELRO and NOW are linker flags; probe them by attempting a link, not a
 # compile, and build the flag list explicitly rather than filtering it, so a
 # substring match cannot mangle the remaining flags.
-RELRO_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+#
+# printf rather than echo, for the same reason: whether the probe source ends
+# up with the newline clang wants should not depend on how the shell
+# substituted for happens to treat echo. These three do not compile under
+# -Werror, so a missing newline has been harmless here, but relying on that
+# is exactly how the compile probes above came to fail unnoticed.
+RELRO_FLAG := $(shell printf 'int main(void){return 0;}\n' > /tmp/nrhd_probe.c && \
                 $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,relro 2>/dev/null \
                 && echo -Wl,-z,relro || echo)
-NOW_FLAG := $(shell echo 'int main(void){return 0;}' > /tmp/nrhd_probe.c && \
+NOW_FLAG := $(shell printf 'int main(void){return 0;}\n' > /tmp/nrhd_probe.c && \
               $(CC) -std=c99 -o /dev/null /tmp/nrhd_probe.c -Wl,-z,now 2>/dev/null \
               && echo -Wl,-z,now || echo)
-PIE_FLAG := $(shell echo 'int main(void){char b[8];b[0]=0;return b[0];}' > /tmp/nrhd_probe.c && \
+PIE_FLAG := $(shell printf 'int main(void){char b[8];b[0]=0;return b[0];}\n' > /tmp/nrhd_probe.c && \
               $(CC) -std=c99 -Wall -Wextra -Werror -Wpedantic -o /dev/null /tmp/nrhd_probe.c -pie 2>/dev/null \
               && echo -pie || echo)
 
