@@ -16,6 +16,13 @@
 # Exits 0 if all expected protections are present, 1 otherwise.
 # On macOS, some ELF-specific checks (RELRO, BIND_NOW, NX) are not applicable
 # and are reported as "N/A (macOS)" rather than failures.
+#
+# ELF section and segment inspection needs readelf, which is not part of the
+# FreeBSD base system — it arrives with a toolchain package. Any check that
+# depends on it therefore reports N/A when the tool is missing rather than
+# failing: a missing inspection tool says nothing about the binary, and
+# failing on it would make `make checksec` unusable on a bare FreeBSD box
+# instead of telling you which protections the build actually applied.
 
 set -e
 
@@ -31,6 +38,7 @@ case "$(uname -s)" in
     Darwin) PLATFORM="macos" ;;
     Linux)  PLATFORM="linux" ;;
     OpenBSD) PLATFORM="openbsd" ;;
+    FreeBSD) PLATFORM="freebsd" ;;
     *)      PLATFORM="unknown" ;;
 esac
 
@@ -199,6 +207,52 @@ elif [ "$PLATFORM" = "openbsd" ]; then
         echo "BIND_NOW:            SKIP (readelf not available)"
         echo "NX:                  SKIP (readelf not available)"
         echo "PIE:                 SKIP (readelf not available)"
+    fi
+
+elif [ "$PLATFORM" = "freebsd" ]; then
+    # FreeBSD has the same ELF hardening model as Linux — RELRO, BIND_NOW and
+    # a non-executable stack are all real and all applied here — so these are
+    # PASS/FAIL, not the uncertain warnings OpenBSD gets. The only difference
+    # is that readelf may not be installed: it ships with a toolchain package
+    # rather than the base system, so the checks are gated on the tool and
+    # report N/A when it is absent.
+    if ! command -v readelf >/dev/null 2>&1; then
+        echo "RELRO:               N/A (readelf not installed)"
+        echo "BIND_NOW:            N/A (readelf not installed)"
+        echo "NX:                  N/A (readelf not installed)"
+        echo "PIE:                 N/A (readelf not installed)"
+    else
+        # RELRO: check for GNU_RELRO segment
+        if readelf -l "$BIN" 2>/dev/null | grep -q "GNU_RELRO"; then
+            printf '%-22s PASS (GNU_RELRO segment present)\n' "RELRO:"
+        else
+            printf '%-22s FAIL (no GNU_RELRO)\n' "RELRO:"
+            FAILURES=$((FAILURES + 1))
+        fi
+
+        # BIND_NOW: check for DF_BIND_NOW or DT_FLAGS with BIND_NOW
+        if readelf -d "$BIN" 2>/dev/null | grep -qE "BIND_NOW|FLAGS"; then
+            printf '%-22s PASS (BIND_NOW or FLAGS present)\n' "BIND_NOW:"
+        else
+            printf '%-22s FAIL (no BIND_NOW)\n' "BIND_NOW:"
+            FAILURES=$((FAILURES + 1))
+        fi
+
+        # NX: check for GNU_STACK with E (executable) flag absent
+        if readelf -l "$BIN" 2>/dev/null | grep "GNU_STACK" | grep -q "E"; then
+            printf '%-22s FAIL (stack is executable)\n' "NX (non-exec stack):"
+            FAILURES=$((FAILURES + 1))
+        else
+            printf '%-22s PASS (stack is non-executable)\n' "NX (non-exec stack):"
+        fi
+
+        # PIE: check for ET_DYN (shared object / PIE executable)
+        if readelf -h "$BIN" 2>/dev/null | grep -q "Type:.*DYN"; then
+            printf '%-22s PASS (ET_DYN)\n' "PIE:"
+        else
+            printf '%-22s FAIL (not ET_DYN)\n' "PIE:"
+            FAILURES=$((FAILURES + 1))
+        fi
     fi
 
 else
