@@ -206,7 +206,9 @@ jobs:
   #   gmake     — the build logic is GNU-make syntax; base make is BSD make.
   #   curl      — libcurl for the /md/ pandoc-server backend; the curl package
   #               ships libcurl.so, so the link probe succeeds as on Linux.
-  #   pandoc    — the markdown renderer the /md/ assertions drive.
+  #   hs-pandoc — the markdown renderer the /md/ assertions drive. The package
+  #               is named for the Haskell implementation, so the bare name
+  #               `pandoc` does not resolve and the install fails.
   #   valgrind  — base clang's ASan on FreeBSD has no leak detector, so Valgrind
   #               is the only leak checker available here. `make leaks`
   #               delegates to it when ASan cannot do the job.
@@ -225,7 +227,7 @@ jobs:
         with:
           release: "15"
           prepare: |
-            pkg install -y gmake curl pandoc valgrind llvm19
+            pkg install -y gmake curl hs-pandoc valgrind llvm19
           run: |
             gmake
             gmake check

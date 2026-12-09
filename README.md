@@ -29,7 +29,7 @@ unchanged on every platform.
 ### FreeBSD
 
 ```sh
-pkg install gmake curl pandoc valgrind llvm19
+pkg install gmake curl hs-pandoc valgrind llvm19
 ```
 
 Two of those five are worth explaining, because both look optional and
@@ -46,8 +46,10 @@ neither is:
 
 `gmake` is needed because the build logic is GNU-make syntax, and base
 `make` is BSD make. `curl` supplies libcurl for the `/md/` pandoc-server
-backend; without it the markdown feature builds off. `pandoc` is the
-renderer the `/md/` tests drive.
+backend; without it the markdown feature builds off. `hs-pandoc` is the
+renderer the `/md/` tests drive — note the `hs-` prefix, because the
+package is named for the Haskell implementation and `pkg install pandoc`
+finds nothing.
 
 ### Leak checking
 

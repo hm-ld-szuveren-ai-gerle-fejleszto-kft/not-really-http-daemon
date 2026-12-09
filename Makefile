@@ -27,6 +27,7 @@ NRHD_TARGETS = all check clean test unit integ help asan ubsan tsan \
 all check clean test unit integ help asan ubsan tsan release fuzz leaks valgrind checksec:
 	@echo "nrhd: this build requires GNU make (gmake)."
 	@echo "  OpenBSD:  pkg_add gmake && gmake"
+	@echo "  FreeBSD:  pkg install gmake && gmake"
 	@echo "  (base make is BSD make and cannot parse the GNU-makefile)"
 	@exit 1
 .endif
