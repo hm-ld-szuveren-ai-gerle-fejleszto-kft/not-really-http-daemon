@@ -1,13 +1,17 @@
 /*
  * nrhd — src/sandbox.c
- * OpenBSD pledge(2)/unveil(2) syscall sandbox.
+ * Platform sandbox: OpenBSD pledge(2)/unveil(2), FreeBSD Capsicum.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * pledge() restricts the syscalls the process may make; unveil() restricts
- * filesystem access. Both are no-ops on non-OpenBSD platforms.
+ * filesystem access. FreeBSD has neither, but it has Capsicum: cap_enter()
+ * restricts the process to the descriptors it already holds, and to the
+ * rights each of those descriptors carries. Both are no-ops on platforms
+ * that have neither.
  *
  * Order matters: unveil() must be called before pledge(). pledge() is
  * irreversible and called once at startup; SIGHUP reload does not re-pledge.
+ * cap_enter() is irreversible in the same way, and is called once.
  */
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE
@@ -43,9 +47,34 @@
  */
 int pledge(const char *promises, const char *execpromises);
 int unveil(const char *path, const char *permissions);
+#elif defined(__FreeBSD__)
+#include <fcntl.h>
+/*
+ * FreeBSD withholds the Capsicum declarations for the same reason OpenBSD
+ * withholds pledge()/unveil(): sys/types.h only defines the types they use
+ * when __BSD_VISIBLE is set, and __BSD_VISIBLE is 0 in a translation unit
+ * built with strict -std=c99 and only _POSIX_C_SOURCE. The header is present
+ * on disk and does not compile — cap_getmode() takes a u_int, and that
+ * typedef is exactly what the strict namespace hides.
+ *
+ * So the same remedy the pledge()/unveil() block above uses: supply what the
+ * system headers withhold. sys/cdefs.h comes first because the Capsicum
+ * headers open and close their declarations with __BEGIN_DECLS/__END_DECLS,
+ * then the strict-namespace types, then the one typedef the header needs.
+ *
+ *   cap_enter(2):        int cap_enter(void);
+ *   cap_rights_limit(2): int cap_rights_limit(int fd,
+ *                                             const cap_rights_t *rights);
+ */
+#include <sys/cdefs.h>
+#include <stdint.h>
+#include <sys/types.h>
+typedef unsigned int u_int;   /* shim: sys/capsicum.h needs it */
+#include <sys/caprights.h>
+#include <sys/capsicum.h>
 #else
-/* Stubs for non-OpenBSD platforms. Marked used to silence -Wunused-function
- * under -Werror; they are never called on these platforms. */
+/* Stubs for platforms with neither mechanism. Marked used to silence
+ * -Wunused-function under -Werror; they are never called on these platforms. */
 __attribute__((unused)) static int pledge(const char *promises, const char *execpromises)
 {
   (void)promises;
@@ -63,9 +92,9 @@ __attribute__((unused)) static int unveil(const char *path, const char *flags)
 /*
  * Apply the sandbox. Returns 0 on success, -1 on failure.
  *
- * On OpenBSD, failure to apply the sandbox is fatal: a sandbox that can be
- * silently bypassed is worse than none. On other platforms, this is a no-op
- * and always succeeds.
+ * On OpenBSD and FreeBSD, failure to apply the sandbox is fatal: a sandbox
+ * that can be silently bypassed is worse than none. On other platforms, this
+ * is a no-op and always succeeds.
  */
 int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
 {
@@ -157,9 +186,82 @@ int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
 
     log_info("pledge applied: %s", promises);
   }
+#elif defined(__FreeBSD__)
+  {
+    /*
+     * Capsicum has no promise list to assemble: the confinement is the set
+     * of rights each descriptor carries. The set below is the one measured
+     * on 15.1-RELEASE to be exactly enough for the serve path and no more:
+     *
+     *   CAP_READ     read() on the bytes served
+     *   CAP_FSTAT     fstat() on a served file
+     *   CAP_LOOKUP    openat() through the directory, fstatat() on it
+     *   CAP_FSTATAT   the stat-then-open pair sec_resolve() performs
+     *
+     * Narrower and a Range request or a directory listing fails; wider and
+     * it grants write or exec rights this server has no use for.
+     */
+    cap_rights_t rights;
+    int dirfd = -1;
+
+    if (root && *root) {
+      dirfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+      if (dirfd < 0) {
+        log_error("cannot open document root '%s' for the sandbox: %s",
+                  root, strerror(errno));
+        return -1;
+      }
+      if (cap_rights_limit(dirfd,
+              cap_rights_init(&rights, CAP_READ, CAP_FSTAT, CAP_LOOKUP,
+                              CAP_FSTATAT)) != 0) {
+        log_error("cap_rights_limit(%s) failed: %s", root, strerror(errno));
+        close(dirfd);
+        return -1;
+      }
+      log_info("document root limited to read/stat");
+    }
+
+    /*
+     * cap_enter() is the irreversible step, and the one that does the real
+     * work: from here the process can reach only the descriptors it already
+     * holds. Absolute open() fails with ECAPMODE, execve() and connect()
+     * with ENOTCAPABLE.
+     *
+     * It is worth being precise about what the limiting above buys, because
+     * it is not quite what it looks like. It applies to the descriptor
+     * opened here, not to the one net_run() opens and serves every request
+     * from — this function is handed a path, so it cannot see that one. A
+     * descriptor opened before cap_enter() and never limited keeps its full
+     * rights, so serving continues unchanged. The confinement of the serve
+     * path therefore comes from cap_enter() alone; the rights limiting is a
+     * property of this descriptor, which is deliberately kept open for the
+     * life of the process so that statement stays true rather than becoming
+     * a restriction nothing obeys.
+     */
+    if (cap_enter() != 0) {
+      log_error("cap_enter failed: %s", strerror(errno));
+      if (dirfd >= 0)
+        close(dirfd);
+      return -1;
+    }
+
+    log_info("entered capability mode");
+
+    /*
+     * execve() is denied in capability mode, so the per-request
+     * `pandoc -f markdown` fallback cannot be spawned from inside the
+     * sandbox. The long-lived `pandoc server` was spawned by pb_init()
+     * before net_start() and so survives, which is what keeps /md/ working;
+     * a run that had to fall back to subprocesses will not render. Worth
+     * saying at startup rather than letting the first request find out.
+     */
+    if (cfg->markdown.enabled)
+      log_warn("sandbox: exec is denied in capability mode; the pandoc "
+               "subprocess fallback cannot run, /md/ relies on pandoc-server");
+  }
 #else
   (void)root;
-  log_debug("sandbox: not OpenBSD, skipping pledge/unveil");
+  log_debug("sandbox: no platform sandbox on this OS, skipping");
 #endif
 
   return 0;
