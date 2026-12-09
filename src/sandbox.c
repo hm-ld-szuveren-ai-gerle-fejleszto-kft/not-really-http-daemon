@@ -248,16 +248,27 @@ int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
     log_info("entered capability mode");
 
     /*
-     * execve() is denied in capability mode, so the per-request
-     * `pandoc -f markdown` fallback cannot be spawned from inside the
-     * sandbox. The long-lived `pandoc server` was spawned by pb_init()
-     * before net_start() and so survives, which is what keeps /md/ working;
-     * a run that had to fall back to subprocesses will not render. Worth
-     * saying at startup rather than letting the first request find out.
+     * Two consequences of capability mode that an operator will otherwise
+     * discover as a broken /md/, worth naming at startup:
+     *
+     *   execve()  is denied, so the per-request `pandoc -f markdown`
+     *             fallback cannot be spawned from in here.
+     *   connect() is denied too, and not merely for want of CAP_CONNECT —
+     *             measured: a socket carrying that right still gets
+     *             ENOTCAPABLE, as does one created before entering. So
+     *             the long-lived `pandoc server`, though pb_init() spawned
+     *             it before net_start() and it survives, cannot be reached:
+     *             it speaks HTTP over 127.0.0.1 and that is a connect().
+     *
+     * Both paths are therefore unavailable under the sandbox, and /md/
+     * renders nothing. Saying so at startup beats letting the first request
+     * find out, and it is why sandbox.enabled = false is the documented way
+     * to run markdown on FreeBSD.
      */
     if (cfg->markdown.enabled)
-      log_warn("sandbox: exec is denied in capability mode; the pandoc "
-               "subprocess fallback cannot run, /md/ relies on pandoc-server");
+      log_warn("sandbox: exec and connect are denied in capability mode; "
+               "neither pandoc path can run, /md/ will not render. "
+               "Set sandbox.enabled = false to keep /md/ working.");
   }
 #else
   (void)root;
