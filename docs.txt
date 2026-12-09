@@ -51,12 +51,17 @@ pandoc, and libcurl at build time.
 
   FreeBSD   pkg install gmake curl hs-pandoc valgrind llvm19
   OpenBSD   pkg_add gmake curl pandoc valgrind
-  macOS     brew install gmake curl pandoc valgrind zlib
+  macOS     brew install gmake curl pandoc zlib
   Linux     your package manager's gmake, curl, pandoc, valgrind, zlib
 
 On FreeBSD zlib is a base package and needs no install. Note the pandoc
 package is named `hs-pandoc`, for the Haskell implementation that ships the
 `pandoc` binary; `pkg install pandoc` resolves to nothing and fails.
+
+Valgrind is not listed for macOS: Homebrew's valgrind formula is Linux-only,
+so `make valgrind` has nothing to run there. On macOS arm64 neither ASan's
+leak detector nor Valgrind is available; `make leaks` says so and exits
+cleanly rather than failing.
 
 `gmake` is listed everywhere because GNU make prefers `GNUmakefile` and never
 reads a BSD-make wrapper; `make` works unchanged where the base make is GNU

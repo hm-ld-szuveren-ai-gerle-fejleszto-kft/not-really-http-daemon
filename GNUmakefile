@@ -688,6 +688,16 @@ endif
 #
 # Known-benign third-party reports are suppressed from scripts/valgrind.supp,
 # mirroring sanitizer_suppressions.txt for the ASan side.
+# Valgrind is absent on some targets (macOS arm64 has no installable Valgrind).
+# Guard before the recipe so the target says what is wrong and exits cleanly
+# instead of failing inside the suite with "valgrind: not found".
+ifeq ($(VALGRIND),)
+valgrind:
+	@echo "valgrind is not installed on this target."
+	@echo "On macOS arm64 Homebrew's valgrind formula is Linux-only, so there"
+	@echo "is nothing to install here; use 'make leaks' where a leak detector"
+	@echo "exists, or run on a platform that has Valgrind (FreeBSD, Linux)."
+else
 valgrind: release $(REL_TESTBIN)
 	@mkdir -p $(dir $(VALGRIND_WRAPPER))
 	@printf '%s\n' '#!/bin/sh' \
@@ -702,6 +712,7 @@ valgrind: release $(REL_TESTBIN)
 	          --errors-for-leak-kinds=definite \
 	          --suppressions=$(VG_SUPPRESSIONS) \
 	          -- ./$(REL_TESTBIN)
+endif
 
 # ---------------------------------------------------------------------------
 # Hardening verification

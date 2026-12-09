@@ -60,6 +60,11 @@ binary. Valgrind is never pointed at the sanitized build: ASan
 instrumentation carries its own allocator, which Valgrind does not model,
 so the run would report nothing while looking like a pass.
 
+Not every target has a leak detector. macOS arm64 has neither ASan's
+detector nor an installable Valgrind (Homebrew's formula is Linux-only), so
+`make leaks` there says so and exits cleanly, and `make valgrind` reports
+that Valgrind is absent rather than failing inside the suite.
+
 ## Quick start
 
 ```sh
