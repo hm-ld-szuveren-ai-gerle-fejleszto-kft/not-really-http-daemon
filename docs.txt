@@ -49,13 +49,14 @@ The build needs a C99 compiler, zlib, and GNU make where the platform's
 default `make` is not GNU make. For /md/ rendering it additionally needs
 pandoc, and libcurl at build time.
 
-  FreeBSD   pkg install gmake curl pandoc valgrind llvm19
+  FreeBSD   pkg install gmake curl hs-pandoc valgrind llvm19
   OpenBSD   pkg_add gmake curl pandoc valgrind
   macOS     brew install gmake curl pandoc valgrind zlib
   Linux     your package manager's gmake, curl, pandoc, valgrind, zlib
 
-On FreeBSD zlib is a base package and needs no install; `pandoc` resolves to
-`textproc/hs-pandoc`, the Haskell build, which is the one in the tree.
+On FreeBSD zlib is a base package and needs no install. Note the pandoc
+package is named `hs-pandoc`, for the Haskell implementation that ships the
+`pandoc` binary; `pkg install pandoc` resolves to nothing and fails.
 
 `gmake` is listed everywhere because GNU make prefers `GNUmakefile` and never
 reads a BSD-make wrapper; `make` works unchanged where the base make is GNU
