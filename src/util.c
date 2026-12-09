@@ -947,3 +947,38 @@ int glob_match(const char *pat, const char *str)
     return 0;
   return glob_core(pat, str);
 }
+
+/* ------------------------------------------------------------------ */
+/* Sleeping                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * usleep(3) replacement. See include/nrhd/util.h for why this exists.
+ *
+ * nanosleep() is the POSIX spelling, and it takes nanoseconds: 1000 ns per
+ * microsecond, so a microsecond argument is scaled by 1000.
+ *
+ * The EINTR retry is not incidental. usleep(3) is specified to sleep for the
+ * *whole* requested interval, and every caller here uses it as a back-off or
+ * a poll-pacing delay where returning early would mean spinning or, in
+ * pb_shutdown(), signalling a child that has not had time to exit yet. A
+ * server thread is routinely holding a signal mask and receiving signals it
+ * did not ask for, so the retry is the common path, not the rare one.
+ */
+void nrhd_usleep(unsigned int usec)
+{
+  struct timespec ts;
+  struct timespec rem;
+
+  ts.tv_sec  = (time_t)(usec / 1000000u);
+  ts.tv_nsec = (long)(usec % 1000000u) * 1000L;
+
+  for (;;) {
+    if (nanosleep(&ts, &rem) == 0)
+      return;
+    if (errno != EINTR)
+      return;
+    /* Continue with whatever nanosleep() left unspent. */
+    ts = rem;
+  }
+}

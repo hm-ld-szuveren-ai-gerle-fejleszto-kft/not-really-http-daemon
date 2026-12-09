@@ -1244,7 +1244,7 @@ int net_run(net_server_t *srv)
           continue;
         if (errno == EMFILE || errno == ENFILE) {
           /* Out of descriptors: back off rather than spin. */
-          usleep(10000);
+          nrhd_usleep(10000);
           continue;
         }
         log_error("accept failed: %s", strerror(errno));

@@ -27,6 +27,22 @@
 #include <time.h>
 #include <unistd.h>
 
+/*
+ * INADDR_LOOPBACK lives inside FreeBSD's __BSD_VISIBLE block in
+ * <netinet/in.h>, and __BSD_VISIBLE is never set when a translation unit
+ * asks for a strict namespace with _POSIX_C_SOURCE or _XOPEN_SOURCE — so
+ * the constant is undeclared here even though the header defines it. macOS
+ * has the same hole. Rather than widen the namespace (which would also
+ * expose every other BSD-ism in the header), supply the one constant the
+ * loopback pandoc-server connection needs. The value is 127.0.0.1 in host
+ * byte order, exactly as the system macro spells it, and htonl() converts
+ * it at the use site; the guard keeps the system definition whenever the
+ * header does expose it.
+ */
+#ifndef INADDR_LOOPBACK
+#define INADDR_LOOPBACK ((in_addr_t)0x7f000001)
+#endif
+
 #include <nrhd/config.h>
 #include <nrhd/log.h>
 #include <nrhd/pandoc_backend.h>
@@ -372,7 +388,7 @@ static int pb_spawn_server(const cfg_t *cfg)
     if (pb_curl_ping(port))
       break;
 #endif
-    usleep(50 * 1000);
+    nrhd_usleep(50 * 1000);
   }
 
   pb.server_up = 1;
@@ -566,7 +582,7 @@ static int pb_subprocess_render(const char *src, size_t len,
         break;
       if (w < 0)
         break;
-      usleep(20 * 1000);
+      nrhd_usleep(20 * 1000);
     } while (++tries < 5);
 
     if (w != pid && !killed) {
@@ -675,7 +691,7 @@ void pb_shutdown(void)
         w = waitpid(pb.pid, &status, WNOHANG);
         if (w == pb.pid || w < 0)
           break;
-        usleep(20 * 1000);
+        nrhd_usleep(20 * 1000);
       } while (++tries < 50);
       if (w != pb.pid) {
         kill(pb.pid, SIGKILL);
