@@ -6,7 +6,7 @@ It is built to run **behind a reverse proxy** (OpenBSD `relayd`) on
 loopback, terminating plain HTTP and treating `X-Forwarded-*` as *logging
 data only*, never as trusted input.
 
-- **Language:** C99, portable POSIX (macOS, Linux, OpenBSD)
+- **Language:** C99, portable POSIX (macOS, Linux, OpenBSD, FreeBSD)
 - **Dependencies:** zlib (the only one)
 - **License:** AGPL-3.0-or-later (see [LICENSE](LICENSE))
 - **Wire specs:** RFC 9110 (Semantics), RFC 9111 (Caching), RFC 9112 (HTTP/1.1) — vendored as
@@ -58,6 +58,20 @@ flags override the file; the file overrides built-in defaults. Run
 
 `nrhd` terminates plain HTTP on loopback; put relayd in front of it for TLS
 and public exposure. See [docs.txt](docs.txt) for a snippet.
+
+## Sandbox
+
+On OpenBSD nrhd applies `pledge(2)`/`unveil(2)`; on FreeBSD it applies
+Capsicum (`cap_enter(2)`). Both are on by default and both are irreversible —
+a `SIGHUP` reload does not re-apply either. Failure to apply the sandbox is
+fatal, because a sandbox that can be silently bypassed is worse than none.
+
+The two are not equivalent in what they cost. OpenBSD's `exec` promise keeps
+the pandoc subprocess renderer working; FreeBSD denies `execve()` *and*
+`connect()`, which takes out both pandoc paths, so `/md/` does not render
+under the sandbox. Run `sandbox = { enabled = false }` to keep `/md/` on
+FreeBSD. [SECURITY.md](SECURITY.md) has the rights, the measured
+permitted/denied table, and why they are fixed rather than configurable.
 
 ## Development
 
