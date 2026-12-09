@@ -26,6 +26,38 @@ wrapper prints an actionable message instead of parse errors. GNU make
 prefers `GNUmakefile` and never reads the wrapper, so `gmake` works
 unchanged on every platform.
 
+### FreeBSD
+
+```sh
+pkg install gmake curl pandoc valgrind llvm19
+```
+
+Two of those five are worth explaining, because both look optional and
+neither is:
+
+- **`valgrind`** — the default build is ASan + UBSan, but ASan on FreeBSD
+  has **no leak detector**. Passing it `detect_leaks=1` makes it abort
+  rather than report, so `make valgrind` is the only way to get leak
+  coverage on this platform.
+- **`llvm19`** — ports LLVM, whose compiler-rt carries the ASan runtime
+  kept in step with the LLVM release rather than with the base system's.
+  The build prefers it when present and falls back to base clang when it
+  is not, so it is a preference and never a requirement.
+
+`gmake` is needed because the build logic is GNU-make syntax, and base
+`make` is BSD make. `curl` supplies libcurl for the `/md/` pandoc-server
+backend; without it the markdown feature builds off. `pandoc` is the
+renderer the `/md/` tests drive.
+
+### Leak checking
+
+`make leaks` runs the integration suite under whichever leak detector this
+toolchain actually has — ASan's, or Valgrind where ASan has none — and
+`make valgrind` runs both suites under Valgrind against the release
+binary. Valgrind is never pointed at the sanitized build: ASan
+instrumentation carries its own allocator, which Valgrind does not model,
+so the run would report nothing while looking like a pass.
+
 ## Quick start
 
 ```sh
