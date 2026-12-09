@@ -398,6 +398,17 @@ REL_OBJ     := $(SRC:src/%.c=build/rel_%.o) build/rel_cJSON.o
 REL_BIN     := build/nrhd-release
 REL_TESTBIN := build/unit-release
 
+# Valgrind run configuration. VALGRIND is empty when the tool is absent; every
+# target that needs it checks for that and says what to install rather than
+# failing with "command not found". The wrapper lives under build/ so it is
+# cleaned with the tree and never committed.
+VALGRIND        := $(shell command -v valgrind 2>/dev/null)
+VG_SUPPRESSIONS  := scripts/valgrind.supp
+VALGRIND_WRAPPER := build/nrhd-under-valgrind.sh
+# A separate port from the default, so a `make check` still running on 18080
+# and a Valgrind run started from another shell do not collide.
+VG_TEST_PORT    := 18081
+
 # Fuzz build
 # The fuzz objects must be compiled with the same compiler as the link, or
 # the ASan runtime versions won't match (Apple clang vs brew llvm).
@@ -424,7 +435,7 @@ FUZZ_UTIL_BIN := build/fuzz-util
 CORPUS_FUZZ_SRC := tests/fuzz/corpus_fuzz.c
 CORPUS_FUZZ_BIN := build/corpus-fuzz
 
-.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec corpus-fuzz
+.PHONY: all check clean test unit integ help asan ubsan tsan release fuzz leaks valgrind checksec corpus-fuzz
 
 all: $(BIN)
 
@@ -562,6 +573,18 @@ build/rel_%.o: src/%.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -c $< -o $@
 
+# The unit harness against the release objects. `make valgrind` runs these
+# checks under Valgrind as well as under ASan, because the two find
+# different things: ASan catches out-of-bounds accesses Valgrind does not
+# model, and Valgrind catches leaks and uninitialised reads ASan on this
+# target cannot.
+$(REL_TESTBIN): $(filter-out build/rel_main.o, $(REL_OBJ)) tests/unit.c include/nrhd/nrhd.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Wno-unused-command-line-argument \
+	       $(FORTIFY_CFLAGS) $(HARDEN_CFLAGS) -o $@ \
+	       $(filter-out build/rel_main.o, $(REL_OBJ)) tests/unit.c \
+	       $(LDFLAGS) $(HARDEN_LDFLAGS)
+
 # ---------------------------------------------------------------------------
 # Fuzz build
 # ---------------------------------------------------------------------------
@@ -599,13 +622,67 @@ $(CORPUS_FUZZ_BIN): $(CORPUS_FUZZ_SRC)
 # Leak detection
 # ---------------------------------------------------------------------------
 
-leaks: $(BIN)
-	@echo "Running integration suite with leak detection..."
+# Leak detection has two independent implementations, and which one applies is
+# a property of the platform's ASan rather than of the OS name — see the
+# ASAN_LEAKS probe above.
+#
+#   ASan's leak detector  — free, in-process, but absent on macOS arm64 and on
+#                            FreeBSD, where it aborts instead of reporting.
+#   Valgrind               — a full malloc/free checker, and the only option
+#                            on the platforms without a leak detector.
+#
+# `make leaks` therefore runs whichever one this toolchain actually has, and
+# says so rather than printing a note about leaks(1) and doing nothing.
+leaks:
+ifeq ($(ASAN_LEAKS),yes)
+	@echo "Running integration suite with ASan leak detection..."
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1 sh $(INTEG)
-ifeq ($(shell uname),Darwin)
-	@echo "Note: on macOS, use 'leaks <pid>' manually for post-mortem leak detection."
-	@echo "ASan's leak detector is less reliable on macOS arm64."
+else
+ifeq ($(VALGRIND),)
+	@echo "no leak detector available on this target."
+	@echo "ASan's leak detector is not supported here, and Valgrind is not installed."
+	@echo "Install Valgrind and re-run, e.g. on FreeBSD:  pkg install valgrind"
+	@exit 0
+else
+	@$(MAKE) --no-print-directory valgrind
 endif
+endif
+
+# ---------------------------------------------------------------------------
+# Valgrind
+# ---------------------------------------------------------------------------
+
+# Valgrind checks the *release* binary, never the sanitized default build.
+# The two cannot be mixed: an ASan-instrumented binary under Valgrind has its
+# own allocator and shadow memory, and Valgrind sees none of it, so the run
+# reports nothing useful while looking like it passed.
+#
+# --error-exitcode=9 turns "Valgrind found something" into a non-zero status
+# the suite can fail on. Without it Valgrind reports and exits 0, and a leak
+# would be invisible in CI.
+#
+# The suite is driven through a generated wrapper rather than by handing
+# Valgrind the binary as NRHD_BIN: tests/run.sh invokes "$BIN" with the
+# server's own arguments, so BIN must stay the program. The wrapper hard-codes
+# the release path and inserts `--`, because Valgrind reads its first
+# non-option argument as the program to run.
+#
+# Known-benign third-party reports are suppressed from scripts/valgrind.supp,
+# mirroring sanitizer_suppressions.txt for the ASan side.
+valgrind: release $(REL_TESTBIN)
+	@mkdir -p $(dir $(VALGRIND_WRAPPER))
+	@printf '%s\n' '#!/bin/sh' \
+	       'exec valgrind --error-exitcode=9 --leak-check=full --errors-for-leak-kinds=definite --suppressions=$(VG_SUPPRESSIONS) -- $(abspath $(REL_BIN)) "$$@"' \
+	       > $(VALGRIND_WRAPPER)
+	@chmod +x $(VALGRIND_WRAPPER)
+	@echo "Running unit and integration suites under Valgrind ($(REL_BIN))..."
+	@NRHD_BIN=$(VALGRIND_WRAPPER) \
+	 NRHD_TEST_PORT=$(VG_TEST_PORT) \
+	 sh $(INTEG)
+	@valgrind --error-exitcode=9 --leak-check=full \
+	          --errors-for-leak-kinds=definite \
+	          --suppressions=$(VG_SUPPRESSIONS) \
+	          -- ./$(REL_TESTBIN)
 
 # ---------------------------------------------------------------------------
 # Hardening verification
@@ -623,11 +700,12 @@ clean:
 
 help:
 	@echo "targets: all, check, unit, integ, clean"
-	@echo "         tsan, release, fuzz, leaks, checksec"
+	@echo "         tsan, release, fuzz, leaks, valgrind, checksec"
 	@echo ""
 	@echo "default build: ASan + UBSan always on"
 	@echo "release:       hardened, sanitizer-free"
 	@echo "tsan:           ThreadSanitizer (separate mode)"
 	@echo "fuzz:           libFuzzer harness"
 	@echo "leaks:          integration suite with leak detection"
+	@echo "valgrind:        unit + integration suites under Valgrind (release binary)"
 	@echo "checksec:       verify hardening flags"

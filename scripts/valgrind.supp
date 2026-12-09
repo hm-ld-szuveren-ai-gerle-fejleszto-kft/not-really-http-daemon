@@ -1,0 +1,31 @@
+# nrhd Valgrind suppressions
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Suppressions for known-benign Valgrind reports, in the same spirit as
+# sanitizer_suppressions.txt: third-party noise that would otherwise crowd a
+# real finding out of the leak summary.
+#
+# This file is deliberately almost empty and should stay that way. A
+# suppression list grows by someone adding an entry to turn a red run green,
+# and the entry usually hides the bug rather than the noise. Every entry here
+# is scoped to a third party and a report that points into src/ or include/
+# must be fixed, not suppressed.
+#
+# Measured on FreeBSD 15.1-RELEASE-p8/arm64 with valgrind-3.27.1 against
+# build/nrhd-release: the unit suite and the whole integration suite run with
+# zero errors and zero definitely-lost bytes, so nothing is being suppressed
+# today. The zlib entry is kept because zlib is the one third party whose
+# internals could start producing reports on a version bump, and because
+# sanitizer_suppressions.txt already carries the same entry for ASan.
+#
+# Syntax notes, since a mistake here is fatal rather than ignored: Valgrind
+# exits with an error on a malformed entry, so every rule must name its tool,
+# its kind, and at least one match frame. Verified against valgrind-3.27.1.
+# See the Valgrind user guide, "Suppressing Errors".
+
+{
+   zlib-internals
+   Memcheck:Leak
+   match-leak-kinds: definite
+   obj:*libz*
+}

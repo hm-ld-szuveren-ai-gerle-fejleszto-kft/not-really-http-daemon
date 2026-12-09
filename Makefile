@@ -21,15 +21,15 @@ GMAKE != command -v gmake 2>/dev/null || true
 # Every phony target the real build exposes. Kept in sync with the .PHONY
 # line in GNUmakefile.
 NRHD_TARGETS = all check clean test unit integ help asan ubsan tsan \
-              release fuzz leaks checksec
+              release fuzz leaks valgrind checksec
 
 .if empty(GMAKE)
-all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec:
+all check clean test unit integ help asan ubsan tsan release fuzz leaks valgrind checksec:
 	@echo "nrhd: this build requires GNU make (gmake)."
 	@echo "  OpenBSD:  pkg_add gmake && gmake"
 	@echo "  (base make is BSD make and cannot parse the GNU-makefile)"
 	@exit 1
 .endif
 
-all check clean test unit integ help asan ubsan tsan release fuzz leaks checksec:
+all check clean test unit integ help asan ubsan tsan release fuzz leaks valgrind checksec:
 	@$(GMAKE) -f GNUmakefile $@
