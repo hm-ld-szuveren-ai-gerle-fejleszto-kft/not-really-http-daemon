@@ -500,13 +500,21 @@ $(SAN_TESTBIN): $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c include/
 # probe costs one small compile and run per make invocation, which is
 # cheaper than a maintainer rediscovering the abort.
 #
+# The probe starts at "yes" and only turns to "no" once an ASan binary has
+# actually run and refused. If the probe cannot be built at all — no writable
+# temp directory, or a toolchain with no ASan runtime, in which case the real
+# build fails for a louder reason — it keeps the option rather than quietly
+# reporting a capability the probe never tested for.
+#
 # Leaks on the platforms that answer "no" are still detectable: run
 # `make valgrind` there, which uses Valgrind against the release binary.
-ASAN_LEAKS := $(shell p=$$(mktemp "$${TMPDIR:-/tmp}/nrhd_leakprobe.XXXXXX" 2>/dev/null) && \
-               printf 'int main(void){return 0;}\n' > "$$p.c" && \
-               $(CC) -fsanitize=address -g -o "$$p" "$$p.c" >/dev/null 2>&1 && \
-               ASAN_OPTIONS=detect_leaks=1 "$$p" >/dev/null 2>&1 && \
-               r=yes || r=no; \
+# ---------------------------------------------------------------------------
+ASAN_LEAKS := $(shell p=$$(mktemp "$${TMPDIR:-/tmp}/nrhd_leakprobe.XXXXXX" 2>/dev/null); \
+               r=yes; \
+               if printf 'int main(void){return 0;}\n' > "$$p.c" 2>/dev/null && \
+                  $(CC) -fsanitize=address -g -o "$$p" "$$p.c" >/dev/null 2>&1; then \
+                 ASAN_OPTIONS=detect_leaks=1 "$$p" >/dev/null 2>&1 || r=no; \
+               fi; \
                rm -f "$$p" "$$p.c"; \
                echo "$$r")
 ifeq ($(ASAN_LEAKS),yes)
@@ -633,7 +641,18 @@ $(CORPUS_FUZZ_BIN): $(CORPUS_FUZZ_SRC)
 #
 # `make leaks` therefore runs whichever one this toolchain actually has, and
 # says so rather than printing a note about leaks(1) and doing nothing.
-leaks:
+#
+# The prerequisite is conditional because the two branches consume different
+# binaries: the ASan branch runs the sanitized build, the Valgrind branch
+# builds the release one through its own target. Depending on both would make
+# `make leaks` compile a binary it never runs on the platforms that have no
+# leak detector.
+LEAKS_DEPS :=
+ifeq ($(ASAN_LEAKS),yes)
+LEAKS_DEPS := $(BIN)
+endif
+
+leaks: $(LEAKS_DEPS)
 ifeq ($(ASAN_LEAKS),yes)
 	@echo "Running integration suite with ASan leak detection..."
 	@ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1 sh $(INTEG)
