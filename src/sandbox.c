@@ -227,16 +227,21 @@ int nrhd_sandbox_apply(const cfg_t *cfg, const char *root)
      * holds. Absolute open() fails with ECAPMODE, execve() and connect()
      * with ENOTCAPABLE.
      *
-     * It is worth being precise about what the limiting above buys, because
-     * it is not quite what it looks like. It applies to the descriptor
-     * opened here, not to the one net_run() opens and serves every request
-     * from — this function is handed a path, so it cannot see that one. A
-     * descriptor opened before cap_enter() and never limited keeps its full
-     * rights, so serving continues unchanged. The confinement of the serve
-     * path therefore comes from cap_enter() alone; the rights limiting is a
-     * property of this descriptor, which is deliberately kept open for the
-     * life of the process so that statement stays true rather than becoming
-     * a restriction nothing obeys.
+     * Being precise about what the limiting above buys, because it is not
+     * quite what it looks like. It confines the descriptor opened here, not
+     * the one net_run() opens and serves every request from — this function
+     * is handed a path, so it cannot see that one. And a descriptor opened
+     * before cap_enter() and never limited keeps its full rights, so serving
+     * continues unchanged. The confinement of the serve path therefore comes
+     * from cap_enter() alone.
+     *
+     * What the open-and-limit does buy is that it is checked before the
+     * irreversible step: a root that cannot be opened or cannot be limited
+     * refuses to start here, rather than discovering it after cap_enter() has
+     * already closed the door. The descriptor is then kept rather than
+     * closed — it is the one descriptor the sandbox opens with rights that
+     * are actually confined, it costs a single slot, and dropping it would
+     * make the limiting above a restriction nothing obeys.
      */
     if (cap_enter() != 0) {
       log_error("cap_enter failed: %s", strerror(errno));
