@@ -448,12 +448,34 @@ $(SAN_TESTBIN): $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c include/
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SAN_CFLAGS) $(UBSAN_FLAGS) -o $@ $(filter-out build/san_main.o, $(SAN_OBJ)) tests/unit.c $(LDFLAGS) $(SAN_LDFLAGS)
 
-# macOS arm64 does not support ASan's leak detector; use leaks(1) for
-# post-mortem leak detection instead. Linux supports detect_leaks.
-ifeq ($(shell uname),Darwin)
-SAN_ASAN_OPTS := halt_on_error=1:abort_on_error=1:symbolize=1
-else
+# ASan's leak detector is not present on every platform. Linux has it, but
+# neither macOS arm64 nor FreeBSD does: on those, passing detect_leaks=1 makes
+# ASan print "detect_leaks is not supported on this platform" and abort, so
+# the server dies before it serves and the integration suite reports a wall
+# of skips instead of results. That is worse than no leak checking at all,
+# because it looks like a test failure and hides the fact that nothing ran.
+#
+# Which platforms have it is a moving target — it has been added to some
+# non-Linux targets and withdrawn from others — so instead of branching on
+# the name from `uname` (a third branch for every new port) this asks the
+# compiler's ASan directly: build a trivial ASan binary, run it with the
+# option set, and include detect_leaks=1 only if the run exits cleanly. The
+# probe costs one small compile and run per make invocation, which is
+# cheaper than a maintainer rediscovering the abort.
+#
+# Leaks on the platforms that answer "no" are still detectable: run
+# `make valgrind` there, which uses Valgrind against the release binary.
+ASAN_LEAKS := $(shell p=$$(mktemp "$${TMPDIR:-/tmp}/nrhd_leakprobe.XXXXXX" 2>/dev/null) && \
+               printf 'int main(void){return 0;}\n' > "$$p.c" && \
+               $(CC) -fsanitize=address -g -o "$$p" "$$p.c" >/dev/null 2>&1 && \
+               ASAN_OPTIONS=detect_leaks=1 "$$p" >/dev/null 2>&1 && \
+               r=yes || r=no; \
+               rm -f "$$p" "$$p.c"; \
+               echo "$$r")
+ifeq ($(ASAN_LEAKS),yes)
 SAN_ASAN_OPTS := detect_leaks=1:halt_on_error=1:abort_on_error=1:symbolize=1
+else
+SAN_ASAN_OPTS := halt_on_error=1:abort_on_error=1:symbolize=1
 endif
 
 unit: $(SAN_TESTBIN)
